@@ -8,6 +8,17 @@ export type DocStatus = 'Draft' | 'Submitted' | 'Partial' | 'Paid' | 'Cancelled'
 export type LedgerType = 'INCOME' | 'EXPENSE';
 export type LedgerStatus = 'Paid' | 'Submitted';
 export type StockDirection = 'IN' | 'OUT';
+export type WorkspaceRole = 'owner' | 'accountant' | 'staff' | 'viewer';
+export type ThaiIncomeSection = '40(2)' | '40(6)' | '40(8)';
+
+export interface WorkspaceMember {
+  id: string;
+  name: string;
+  email: string;
+  role: WorkspaceRole;
+  uid?: string;
+  addedAt: string;
+}
 
 export type StorageMode = 'demo' | 'live';
 export type DemoCaseKey = 'caseA' | 'caseB';
@@ -21,6 +32,7 @@ export type NavPage =
   | 'items'
   | 'documents'
   | 'ledger'
+  | 'tax-center'
   | 'csv-bridge'
   | 'settings';
 
@@ -34,6 +46,12 @@ export interface ShopSettings {
   defaultWhtRate: number;
   vatRegistered: boolean;
   updatedAt: string;
+  /** Branch code for VAT Tax Invoice headers (default '00000' Head Office). */
+  branchCode?: string;
+  /** Team roster & roles for Multi-User RBAC (used cleanly in Demo & Live Org mode). */
+  teamMembers?: WorkspaceMember[];
+  /** Optional shared organization workspace ID (`orgs/{orgId}` in Live Firestore). */
+  orgWorkspaceId?: string;
   /** Bank & PromptPay receiving info displayed on formal A4 PDF invoices. */
   bankName?: string;
   bankAccountNo?: string;
@@ -50,6 +68,7 @@ export interface PaymentRecord {
   wht_amount: number;
   amount_net: number;
   method: string;
+  vat_amount?: number;
   note?: string;
 }
 
@@ -61,6 +80,7 @@ export interface Customer {
   email: string;
   province: string;
   tax_id: string;
+  branch_code?: string;
   notes: string;
 }
 
@@ -110,6 +130,12 @@ export interface BusinessDocument {
   paid_amount?: number;
   paid_wht_amount?: number;
   paid_net_amount?: number;
+  vat_rate?: number;
+  vat_amount?: number;
+  grand_total?: number;
+  paid_vat_amount?: number;
+  wht_cert_received?: boolean;
+  wht_cert_no?: string;
 }
 
 export interface LedgerEntry {
@@ -124,6 +150,10 @@ export interface LedgerEntry {
   wht_amount: number;
   status: LedgerStatus;
   note: string;
+  vat_amount?: number;
+  vendor_name?: string;
+  vendor_tax_id?: string;
+  tax_invoice_no?: string;
 }
 
 export interface StockLedgerEntry {
@@ -182,6 +212,10 @@ export interface DashboardMetrics {
   netProfitAccrual: number;
   netProfitRetail: number;
   cashSurplusAfterOpex: number;
+  // VAT 7% Metrics (Pre-VAT recognizedRevenue stays untouched; VAT tracked explicitly)
+  outputVatTotal: number;
+  inputVatTotal: number;
+  netVatPayable: number;
   // 1.8M THB VAT Threshold Projection
   annualProjectedRevenue: number;
   annualProjectedOpex: number;

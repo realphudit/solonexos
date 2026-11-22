@@ -13,11 +13,47 @@ export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+export interface DocumentVatBreakdown {
+  preVat: number;
+  vatRate: number;
+  vatAmount: number;
+  grandTotal: number;
+  whtAmount: number;
+  netReceivable: number;
+}
+
+export function getDocumentVatBreakdown(
+  doc: BusinessDocument,
+): DocumentVatBreakdown {
+  const preVat = round2(doc.gross_amount);
+  const vatRate = Math.max(0, doc.vat_rate ?? 0);
+  const vatAmount =
+    doc.vat_amount !== undefined
+      ? round2(doc.vat_amount)
+      : vatRate > 0
+        ? round2(preVat * vatRate)
+        : 0;
+  const grandTotal =
+    doc.grand_total !== undefined
+      ? round2(doc.grand_total)
+      : round2(preVat + vatAmount);
+  return {
+    preVat,
+    vatRate,
+    vatAmount,
+    grandTotal,
+    whtAmount: round2(doc.wht_amount),
+    netReceivable: round2(doc.net_receivable),
+  };
+}
+
 export interface PaymentProgress {
   paidGross: number;
+  paidVat: number;
   paidWht: number;
   paidNet: number;
   remainingGross: number;
+  remainingVat: number;
   remainingWht: number;
   remainingNet: number;
 }
@@ -28,31 +64,39 @@ export function getDocumentPaymentProgress(
   if (doc.status === 'Cancelled' || doc.doc_type !== 'INV') {
     return {
       paidGross: 0,
+      paidVat: 0,
       paidWht: 0,
       paidNet: 0,
       remainingGross: 0,
+      remainingVat: 0,
       remainingWht: 0,
       remainingNet: 0,
     };
   }
+  const { vatAmount } = getDocumentVatBreakdown(doc);
   if (doc.status === 'Paid' && doc.paid_amount === undefined) {
     return {
       paidGross: doc.gross_amount,
+      paidVat: vatAmount,
       paidWht: doc.wht_amount,
       paidNet: doc.net_receivable,
       remainingGross: 0,
+      remainingVat: 0,
       remainingWht: 0,
       remainingNet: 0,
     };
   }
   const paidGross = round2(Math.min(doc.gross_amount, doc.paid_amount ?? 0));
+  const paidVat = round2(Math.min(vatAmount, doc.paid_vat_amount ?? 0));
   const paidWht = round2(Math.min(doc.wht_amount, doc.paid_wht_amount ?? 0));
   const paidNet = round2(Math.min(doc.net_receivable, doc.paid_net_amount ?? 0));
   return {
     paidGross,
+    paidVat,
     paidWht,
     paidNet,
     remainingGross: round2(Math.max(0, doc.gross_amount - paidGross)),
+    remainingVat: round2(Math.max(0, vatAmount - paidVat)),
     remainingWht: round2(Math.max(0, doc.wht_amount - paidWht)),
     remainingNet: round2(Math.max(0, doc.net_receivable - paidNet)),
   };
@@ -321,6 +365,15 @@ export function calculateDashboardMetrics(
   const netProfitRetail = round2(grossProfit - totalOpex);
   const cashSurplusAfterOpex = round2(cashNetReceived - totalOpex);
 
+  const outputVatTotal = round2(
+    recognizedInvoices.reduce((sum, d) => sum + (d.vat_amount ?? 0), 0) -
+      creditNotes.reduce((sum, cn) => sum + (cn.vat_amount ?? 0), 0),
+  );
+  const inputVatTotal = round2(
+    operatingExpenses.reduce((sum, entry) => sum + (entry.vat_amount ?? 0), 0),
+  );
+  const netVatPayable = round2(outputVatTotal - inputVatTotal);
+
   // Void unused local variable check cleanly
   void cnNetTotal;
 
@@ -483,6 +536,9 @@ export function calculateDashboardMetrics(
     netProfitAccrual,
     netProfitRetail,
     cashSurplusAfterOpex,
+    outputVatTotal,
+    inputVatTotal,
+    netVatPayable,
     annualProjectedRevenue,
     annualProjectedOpex,
     annualProjectedNetProfit,

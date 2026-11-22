@@ -18,6 +18,34 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == userId;
     }
 
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function orgMemberPath(orgId, uid) {
+      return /databases/$(database)/documents/orgs/$(orgId)/members/$(uid);
+    }
+
+    function isOrgMember(orgId) {
+      return isSignedIn() && exists(orgMemberPath(orgId, request.auth.uid));
+    }
+
+    function orgRole(orgId) {
+      return get(orgMemberPath(orgId, request.auth.uid)).data.role;
+    }
+
+    function isOrgOwner(orgId) {
+      return isOrgMember(orgId) && orgRole(orgId) == 'owner';
+    }
+
+    function canWriteOrgSales(orgId) {
+      return isOrgMember(orgId) && (orgRole(orgId) in ['owner', 'staff']);
+    }
+
+    function canWriteOrgFinance(orgId) {
+      return isOrgMember(orgId) && (orgRole(orgId) in ['owner', 'accountant']);
+    }
+
     function isString(val) {
       return val is string;
     }
@@ -76,7 +104,10 @@ service cloud.firestore {
         && isNonNegativeNumber(data.wht_amount)
         && isNonNegativeNumber(data.net_receivable)
         && (data.status in ['Draft', 'Submitted', 'Partial', 'Paid', 'Cancelled'])
-        && (!('stock_deducted' in data) || data.stock_deducted is bool);
+        && (!('stock_deducted' in data) || data.stock_deducted is bool)
+        && (!('vat_rate' in data) || (isNonNegativeNumber(data.vat_rate) && data.vat_rate <= 1))
+        && (!('vat_amount' in data) || isNonNegativeNumber(data.vat_amount))
+        && (!('grand_total' in data) || isNonNegativeNumber(data.grand_total));
     }
 
     function isValidLedgerEntry(data, entryId) {
@@ -87,6 +118,7 @@ service cloud.firestore {
         && isNonEmptyString(data.category)
         && isNonNegativeNumber(data.amount)
         && (!('wht_amount' in data) || isNonNegativeNumber(data.wht_amount))
+        && (!('vat_amount' in data) || isNonNegativeNumber(data.vat_amount))
         && (data.status in ['Paid', 'Submitted']);
     }
 
@@ -149,6 +181,62 @@ service cloud.firestore {
         // ไม่อนุญาตให้แก้ไขประวัติสต็อกย้อนหลังเพื่อรักษา Audit Trail (อนุญาต delete เฉพาะเจ้าของกรณี Reset ข้อมูลฝึกอบรม)
         allow update: if false;
         allow delete: if isOwner(userId);
+      }
+    }
+
+    // --- Multi-User Organization Workspaces (Phase 2 RBAC) ---
+    match /orgs/{orgId} {
+      allow read: if isOrgMember(orgId);
+      allow create: if isSignedIn() && request.resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if isOrgOwner(orgId);
+
+      match /members/{memberUid} {
+        allow read: if isOrgMember(orgId);
+        allow create: if isOrgOwner(orgId)
+          || (isSignedIn()
+              && memberUid == request.auth.uid
+              && get(/databases/$(database)/documents/orgs/$(orgId)).data.ownerUid == request.auth.uid
+              && request.resource.data.role == 'owner');
+        allow update, delete: if isOrgOwner(orgId);
+      }
+
+      match /settings/{settingId} {
+        allow read: if isOrgMember(orgId);
+        allow create, update: if isOrgOwner(orgId) && isValidSettings(request.resource.data);
+        allow delete: if isOrgOwner(orgId);
+      }
+
+      match /customers/{customerId} {
+        allow read: if isOrgMember(orgId);
+        allow create, update: if canWriteOrgSales(orgId) && isValidCustomer(request.resource.data, customerId);
+        allow delete: if isOrgOwner(orgId);
+      }
+
+      match /items/{itemId} {
+        allow read: if isOrgMember(orgId);
+        allow create, update: if canWriteOrgSales(orgId) && isValidItem(request.resource.data, itemId);
+        allow delete: if isOrgOwner(orgId);
+      }
+
+      match /documents/{docId} {
+        allow read: if isOrgMember(orgId);
+        allow create, update: if (canWriteOrgSales(orgId) || canWriteOrgFinance(orgId))
+          && isValidDocument(request.resource.data, docId)
+          && (request.resource.data.status != 'Cancelled' || isOrgOwner(orgId));
+        allow delete: if isOrgOwner(orgId);
+      }
+
+      match /ledger/{entryId} {
+        allow read: if isOrgMember(orgId);
+        allow create, update: if canWriteOrgFinance(orgId) && isValidLedgerEntry(request.resource.data, entryId);
+        allow delete: if canWriteOrgFinance(orgId);
+      }
+
+      match /stock_ledger/{moveId} {
+        allow read: if isOrgMember(orgId);
+        allow create: if canWriteOrgSales(orgId) && isValidStockLedgerEntry(request.resource.data, moveId);
+        allow update: if false;
+        allow delete: if isOrgOwner(orgId);
       }
     }
 

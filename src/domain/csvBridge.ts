@@ -275,7 +275,7 @@ export function parseLedgerCsv(rawCsv: string): LedgerEntry[] {
   });
 }
 
-function unparseWithBom(
+export function unparseWithBom(
   fields: readonly string[],
   rows: (string | number)[][],
 ): string {

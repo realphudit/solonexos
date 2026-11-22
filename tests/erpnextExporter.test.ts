@@ -5,6 +5,7 @@ import { createCaseASeed, createCaseBSeed } from '../src/seed';
 import {
   planCreditNote,
   planRecordPayment,
+  recalculateDocumentTotals,
 } from '../src/domain/documentLifecycle';
 import {
   buildErpNextImportBundle,
@@ -230,5 +231,56 @@ describe('ERPNext v15 Multi-File Migration Bundle Exporter', () => {
     expect(strFromU8(unzipped['00_IMPORT_GUIDE.txt'])).toContain(
       'SoloNexOS -> ERPNext v15 Data Import Guide',
     );
+  });
+
+  it('exports VAT 7% Sales Invoice taxes.* rows and balances WHT + VAT Payment Entry allocations', () => {
+    const caseA = createCaseASeed();
+    const vatInv = recalculateDocumentTotals({
+      doc_id: 'INV-VAT-777',
+      doc_type: 'INV',
+      date: '2027-01-30',
+      due_date: '2027-02-06',
+      customer_id: 'CUST-A01',
+      customer_name: caseA.customers[0].name,
+      items: [
+        {
+          item_id: 'SRV-01',
+          item_name: 'ที่ปรึกษาระบบ ERP',
+          qty: 1,
+          unit_price: 10000,
+          cost_price: 0,
+          line_total: 10000,
+        },
+      ],
+      vat_rate: 0.07,
+      wht_rate: 0.03,
+      gp_fee: 0,
+      shipping_cost: 0,
+      ad_spend: 0,
+      status: 'Paid',
+      paid_date: '2027-01-31',
+      stock_deducted: false,
+    });
+
+    const ds = {
+      ...caseA,
+      documents: [...caseA.documents, vatInv],
+    };
+    const config = {
+      ...defaultErpNextConfig(ds),
+      mode: 'replay' as const,
+    };
+    const files = buildErpNextImportBundle(ds, config);
+    const sinvRows = parseCsvObjects(files[6].csv);
+    const vatRow = sinvRows.find((r) => r.name === 'INV-VAT-777')!;
+    expect(vatRow['taxes.charge_type']).toBe('On Net Total');
+    expect(vatRow['taxes.account_head']).toBe(config.outputVatAccount);
+    expect(vatRow['taxes.rate']).toBe('7.00');
+
+    const peRows = parseCsvObjects(files[7].csv);
+    const peVat = peRows.find((r) => r.reference_no === 'INV-VAT-777')!;
+    expect(Number(peVat.paid_amount)).toBe(10400);
+    expect(Number(peVat['deductions.amount'])).toBe(300);
+    expect(Number(peVat['references.allocated_amount'])).toBe(10700);
   });
 });

@@ -44,6 +44,11 @@ export interface StorageAdapter {
     originalDocId: string,
     input: IssueCreditNoteInput,
   ): Promise<CreditNotePlan>;
+  updateWhtCertStatus(
+    docId: string,
+    received: boolean,
+    certNo?: string,
+  ): Promise<BusinessDocument>;
   cancelDocument(docId: string, cancelDate: string): Promise<CancelPlan>;
   addLedgerEntry(entry: LedgerEntry): Promise<LedgerEntry>;
   deleteLedgerEntry(entryId: string): Promise<void>;

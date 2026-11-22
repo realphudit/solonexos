@@ -72,19 +72,28 @@ function chunkArray<T>(items: T[], size: number): T[][] {
 export class FirestoreAdapter implements StorageAdapter {
   private readonly db: Firestore;
   private readonly uid: string;
+  private readonly orgId?: string;
 
-  constructor(db: Firestore, uid: string) {
+  constructor(db: Firestore, uid: string, orgId?: string) {
     this.db = db;
     this.uid = uid;
+    const trimmedOrg = (orgId ?? '').trim();
+    this.orgId = trimmedOrg
+      ? assertSafeDocId(trimmedOrg, 'Organization Workspace ID')
+      : undefined;
   }
 
   private userDoc(subcol: string, id: string, label = subcol) {
     const safeId = assertSafeDocId(id, label);
-    return doc(this.db, 'users', this.uid, subcol, safeId);
+    return this.orgId
+      ? doc(this.db, 'orgs', this.orgId, subcol, safeId)
+      : doc(this.db, 'users', this.uid, subcol, safeId);
   }
 
   private userCol(subcol: string) {
-    return collection(this.db, 'users', this.uid, subcol);
+    return this.orgId
+      ? collection(this.db, 'orgs', this.orgId, subcol)
+      : collection(this.db, 'users', this.uid, subcol);
   }
 
   private cleanSettings(settings: ShopSettings): Record<string, unknown> {
@@ -97,16 +106,23 @@ export class FirestoreAdapter implements StorageAdapter {
       phone: settings.phone || '',
       defaultWhtRate: Math.max(0, Number(settings.defaultWhtRate) || 0),
       vatRegistered: Boolean(settings.vatRegistered),
+      branchCode: settings.branchCode || '00000',
       bankName: settings.bankName || '',
       bankAccountNo: settings.bankAccountNo || '',
       bankAccountName: settings.bankAccountName || '',
       promptPayId: settings.promptPayId || '',
       updatedAt: settings.updatedAt || new Date().toISOString(),
     };
+    if (settings.teamMembers && settings.teamMembers.length > 0) {
+      out.teamMembers = stripUndefined(settings.teamMembers);
+    }
+    if (settings.orgWorkspaceId?.trim()) {
+      out.orgWorkspaceId = settings.orgWorkspaceId.trim();
+    }
     if (settings.demoAsOfDate) {
       out.demoAsOfDate = settings.demoAsOfDate;
     }
-    return out;
+    return stripUndefined(out);
   }
 
   async loadAll(): Promise<SoloNexDataset> {
@@ -493,6 +509,31 @@ export class FirestoreAdapter implements StorageAdapter {
       );
 
       return { creditNoteDoc, restoredItems, stockMoves, ledgerEntry };
+    });
+  }
+
+  async updateWhtCertStatus(
+    docId: string,
+    received: boolean,
+    certNo?: string,
+  ): Promise<BusinessDocument> {
+    return runTransaction(this.db, async (transaction) => {
+      const docRef = this.userDoc('documents', docId, 'เลขที่เอกสาร');
+      const snap = await transaction.get(docRef);
+      if (!snap.exists()) {
+        throw new Error(`ไม่พบเอกสาร ${docId}`);
+      }
+      const liveDoc = snap.data() as BusinessDocument;
+      if (liveDoc.doc_type !== 'INV') {
+        throw new Error('ติดตามใบหัก ณ ที่จ่าย 50 ทวิ ได้เฉพาะเอกสาร INV เท่านั้น');
+      }
+      const updated = stripUndefined({
+        ...liveDoc,
+        wht_cert_received: received,
+        wht_cert_no: received ? certNo?.trim() || undefined : undefined,
+      });
+      transaction.set(docRef, updated);
+      return updated;
     });
   }
 

@@ -69,6 +69,9 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
     initialDoc?.wht_rate ??
       (customers[0]?.customer_type === 'B2B' ? settings.defaultWhtRate : 0),
   );
+  const [vatRate, setVatRate] = useState<number>(
+    initialDoc?.vat_rate ?? (settings.vatRegistered ? 0.07 : 0),
+  );
   const [gpFee, setGpFee] = useState<number>(initialDoc?.gp_fee ?? 0);
   const [shippingCost, setShippingCost] = useState<number>(
     initialDoc?.shipping_cost ?? 0,
@@ -107,6 +110,7 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
       customer_name:
         selectedCustomer?.name ?? initialDoc?.customer_name ?? customerId,
       items: lines,
+      vat_rate: vatRate > 0 ? vatRate : undefined,
       wht_rate: whtRate,
       gp_fee: gpFee,
       shipping_cost: shippingCost,
@@ -131,6 +135,7 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
     initialDoc?.customer_name,
     initialDoc?.source_qt_id,
     lines,
+    vatRate,
     whtRate,
     gpFee,
     shippingCost,
@@ -311,7 +316,7 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">
                 ลูกค้า / ช่องทางขาย
@@ -350,6 +355,21 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
                 <option value="0.05">5% (ค่าเช่า/นักแสดง)</option>
               </select>
             </div>
+            {(settings.vatRegistered || vatRate > 0) && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  ภาษีมูลค่าเพิ่ม (VAT)
+                </label>
+                <select
+                  value={String(vatRate)}
+                  onChange={(e) => setVatRate(Number(e.target.value))}
+                  className="w-full rounded-lg border border-sky-300 bg-sky-50/40 px-3 py-2 font-semibold text-sky-900"
+                >
+                  <option value="0">ไม่รวม VAT (0%)</option>
+                  <option value="0.07">คิด VAT 7% (แยกนอก)</option>
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Line items */}
@@ -501,18 +521,28 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
 
           <div className="p-4 rounded-xl bg-slate-100 flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs text-slate-600">
-              <div>ตัวอักษร: {toThaiBahtText(previewDoc.gross_amount)}</div>
+              <div>
+                ตัวอักษร:{' '}
+                {toThaiBahtText(previewDoc.grand_total ?? previewDoc.gross_amount)}
+              </div>
               <div className="text-[11px] text-slate-500 mt-0.5">
                 เอกสารใหม่จะบันทึกเป็น <strong>Draft</strong> (ยังไม่นับรายได้และยังไม่ตัดสต็อกจนกว่าจะกด Submit)
               </div>
             </div>
             <div className="text-right space-y-0.5">
               <div className="text-xs text-slate-600">
-                รวมยอดขาย: ฿{formatThb(previewDoc.gross_amount)} · WHT: -฿
-                {formatThb(previewDoc.wht_amount)}
+                มูลค่าก่อน VAT: ฿{formatThb(previewDoc.gross_amount)}
+                {(previewDoc.vat_amount ?? 0) > 0 && (
+                  <>
+                    {' '}
+                    · +VAT 7%: ฿{formatThb(previewDoc.vat_amount ?? 0)} · รวม ฿
+                    {formatThb(previewDoc.grand_total ?? previewDoc.gross_amount)}
+                  </>
+                )}{' '}
+                · WHT (จากฐานก่อน VAT): -฿{formatThb(previewDoc.wht_amount)}
               </div>
               <div className="font-heading text-lg font-bold text-brand-navy">
-                ยอดสุทธิ: ฿{formatThb(previewDoc.net_receivable)}
+                ยอดสุทธิที่ต้องชำระ: ฿{formatThb(previewDoc.net_receivable)}
               </div>
             </div>
           </div>

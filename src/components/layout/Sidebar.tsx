@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   BookOpen,
+  Calculator,
   FileSpreadsheet,
   FileText,
   LayoutDashboard,
@@ -58,6 +59,12 @@ export const Sidebar: React.FC<{ onNavigate?: () => void }> = ({
       label: 'บัญชีรายรับ-รายจ่าย',
       sublabel: `WHT & OpEx (${dataset.ledger.length})`,
       icon: BookOpen,
+    },
+    {
+      id: 'tax-center',
+      label: 'ศูนย์ภาษี & e-Tax',
+      sublabel: 'ภ.พ.30 · 50 ทวิ · ภ.ง.ด.90/94',
+      icon: Calculator,
     },
     {
       id: 'csv-bridge',

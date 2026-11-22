@@ -10,6 +10,7 @@ import { CustomersPage } from './pages/CustomersPage';
 import { ItemsPage } from './pages/ItemsPage';
 import { DocumentsPage } from './pages/DocumentsPage';
 import { LedgerPage } from './pages/LedgerPage';
+import { TaxCenterPage } from './pages/TaxCenterPage';
 import { CsvBridgePage } from './pages/CsvBridgePage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -47,6 +48,8 @@ const AppShell: React.FC = () => {
         return <DocumentsPage />;
       case 'ledger':
         return <LedgerPage />;
+      case 'tax-center':
+        return <TaxCenterPage />;
       case 'csv-bridge':
         return <CsvBridgePage />;
       case 'settings':

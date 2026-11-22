@@ -295,6 +295,31 @@ export class LocalStorageAdapter implements StorageAdapter {
     return plan;
   }
 
+  async updateWhtCertStatus(
+    docId: string,
+    received: boolean,
+    certNo?: string,
+  ): Promise<BusinessDocument> {
+    const data = this.read();
+    const target = data.documents.find((d) => d.doc_id === docId);
+    if (!target) {
+      throw new Error(`ไม่พบเอกสาร ${docId}`);
+    }
+    if (target.doc_type !== 'INV') {
+      throw new Error('ติดตามใบหัก ณ ที่จ่าย 50 ทวิ ได้เฉพาะเอกสาร INV เท่านั้น');
+    }
+    const updated = stripUndefined({
+      ...target,
+      wht_cert_received: received,
+      wht_cert_no: received ? certNo?.trim() || undefined : undefined,
+    });
+    this.write({
+      ...data,
+      documents: data.documents.map((d) => (d.doc_id === docId ? updated : d)),
+    });
+    return updated;
+  }
+
   async cancelDocument(docId: string, cancelDate: string): Promise<CancelPlan> {
     const data = this.read();
     const target = data.documents.find((d) => d.doc_id === docId);

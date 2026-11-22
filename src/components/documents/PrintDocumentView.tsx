@@ -1,5 +1,8 @@
 import React from 'react';
-import { getDocumentPaymentProgress } from '../../domain/calculations';
+import {
+  getDocumentPaymentProgress,
+  getDocumentVatBreakdown,
+} from '../../domain/calculations';
 import { formatThaiDate, formatThb } from '../../domain/formatters';
 import { toThaiBahtText } from '../../domain/thaiBahtText';
 import type {
@@ -26,16 +29,28 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
   }
 
   const customer = customers.find((c) => c.customer_id === doc.customer_id);
+  const vatInfo = getDocumentVatBreakdown(doc);
+  const hasVat = vatInfo.vatAmount > 0;
+  const sellerBranchLabel =
+    !settings.branchCode || settings.branchCode === '00000'
+      ? 'สำนักงานใหญ่ (00000)'
+      : `สาขา ${settings.branchCode}`;
   const titleThai =
     doc.doc_type === 'QT'
       ? 'ใบเสนอราคา (QUOTATION)'
       : doc.doc_type === 'CN'
-        ? 'ใบลดหนี้ / ปรับลดยอด (CREDIT NOTE)'
-        : doc.status === 'Paid'
-          ? 'ใบแจ้งหนี้ / ใบเสร็จรับเงิน (INVOICE / RECEIPT)'
-          : doc.status === 'Partial'
-            ? 'ใบแจ้งหนี้ / ใบรับเงินมัดจำ (PARTIAL INVOICE)'
-            : 'ใบแจ้งหนี้ / ใบวางบิล (SALES INVOICE)';
+        ? hasVat
+          ? 'ใบลดหนี้ VAT (ร่าง/ภายใน — CREDIT NOTE)'
+          : 'ใบลดหนี้ / ปรับลดยอด (CREDIT NOTE)'
+        : hasVat
+          ? doc.status === 'Paid'
+            ? 'ใบแจ้งหนี้ / ใบกำกับภาษี / ใบเสร็จ (ร่าง/ภายใน)'
+            : 'ใบแจ้งหนี้ / ใบกำกับภาษี (ร่าง/ภายใน — TAX INVOICE DRAFT)'
+          : doc.status === 'Paid'
+            ? 'ใบแจ้งหนี้ / ใบเสร็จรับเงิน (INVOICE / RECEIPT)'
+            : doc.status === 'Partial'
+              ? 'ใบแจ้งหนี้ / ใบรับเงินมัดจำ (PARTIAL INVOICE)'
+              : 'ใบแจ้งหนี้ / ใบวางบิล (SALES INVOICE)';
   const whtPctLabel = Number((doc.wht_rate * 100).toFixed(2));
   const progress = getDocumentPaymentProgress(doc);
   const showPaymentBox =
@@ -66,11 +81,14 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
           <p className="text-xs text-slate-700 mt-0.5">
             โทร: {settings.phone || '-'} · เลขประจำตัวผู้เสียภาษี:{' '}
             {settings.taxId || '-'}
+            {(settings.vatRegistered || settings.branchCode) && (
+              <> · {sellerBranchLabel}</>
+            )}
           </p>
           <p className="text-xs text-slate-600">
             สถานะภาษีมูลค่าเพิ่ม:{' '}
             {settings.vatRegistered
-              ? 'ผู้ประกอบการจดทะเบียน VAT (ใบแจ้งยอดเบื้องต้น — ไม่ใช่ใบกำกับภาษีตาม ม.86/4)'
+              ? 'ผู้ประกอบการจดทะเบียน VAT 7% (เอกสารเตรียมข้อมูลภาษี — ยังไม่ใช่ e-Tax Invoice ลงลายมือชื่อ CA ตาม ม.86/4)'
               : 'ผู้ประกอบการนอกระบบ VAT (ไม่รวม VAT 7%)'}
           </p>
         </div>
@@ -117,7 +135,8 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
           {doc.customer_name} ({doc.customer_id})
         </div>
         <div className="text-slate-700 mt-0.5">
-          เลขประจำตัวผู้เสียภาษี: {customer?.tax_id || '-'} · จังหวัด:{' '}
+          เลขประจำตัวผู้เสียภาษี: {customer?.tax_id || '-'} · สาขา:{' '}
+          {customer?.branch_code || '00000'} · จังหวัด:{' '}
           {customer?.province || '-'} · โทร: {customer?.phone || '-'}
         </div>
       </div>
@@ -155,10 +174,18 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
       <div className="mt-4 flex justify-between items-start gap-6 break-inside-avoid">
         <div className="flex-1 p-3 rounded border border-slate-300 text-xs space-y-1">
           <div className="text-slate-500">
-            จำนวนเงินตัวอักษร ({doc.doc_type === 'CN' ? 'ยอดลดหนี้รวม' : 'มูลค่ารวมก่อนหัก ณ ที่จ่าย'}):
+            จำนวนเงินตัวอักษร (
+            {doc.doc_type === 'CN'
+              ? hasVat
+                ? 'ยอดลดหนี้รวม VAT'
+                : 'ยอดลดหนี้รวม'
+              : hasVat
+                ? 'รวมมูลค่าทั้งสิ้น (รวม VAT)'
+                : 'มูลค่ารวมก่อนหัก ณ ที่จ่าย'}
+            ):
           </div>
           <div className="font-bold text-slate-900 text-sm">
-            ({toThaiBahtText(doc.gross_amount)})
+            ({toThaiBahtText(vatInfo.grandTotal)})
           </div>
           {doc.wht_amount > 0 && (
             <div className="text-[11px] text-amber-800">
@@ -174,15 +201,42 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
           <tbody>
             <tr className="border-b border-slate-200">
               <td className="py-1.5 text-slate-600">
-                {doc.doc_type === 'CN' ? 'มูลค่าลดหนี้ (Credit)' : 'รวมเป็นเงิน (Gross Amount)'}
+                {doc.doc_type === 'CN'
+                  ? hasVat
+                    ? 'มูลค่าลดหนี้ก่อน VAT'
+                    : 'มูลค่าลดหนี้ (Credit)'
+                  : hasVat
+                    ? 'มูลค่าสินค้า/บริการก่อน VAT'
+                    : 'รวมเป็นเงิน (Gross Amount)'}
               </td>
               <td className="py-1.5 text-right font-semibold">
                 ฿{formatThb(doc.gross_amount)}
               </td>
             </tr>
+            {hasVat && (
+              <>
+                <tr className="border-b border-slate-200 text-sky-900">
+                  <td className="py-1.5">
+                    ภาษีมูลค่าเพิ่ม (VAT{' '}
+                    {Number((vatInfo.vatRate * 100).toFixed(2))}%)
+                  </td>
+                  <td className="py-1.5 text-right font-semibold">
+                    ฿{formatThb(vatInfo.vatAmount)}
+                  </td>
+                </tr>
+                <tr className="border-b border-slate-300 font-semibold text-slate-900">
+                  <td className="py-1.5">รวมมูลค่าทั้งสิ้น (Grand Total)</td>
+                  <td className="py-1.5 text-right">
+                    ฿{formatThb(vatInfo.grandTotal)}
+                  </td>
+                </tr>
+              </>
+            )}
             {doc.wht_amount > 0 && (
               <tr className="border-b border-slate-200 text-amber-800">
-                <td className="py-1.5">หักภาษี ณ ที่จ่าย ({whtPctLabel}%)</td>
+                <td className="py-1.5">
+                  หักภาษี ณ ที่จ่าย ({whtPctLabel}%{hasVat ? ' จากฐานก่อน VAT' : ''})
+                </td>
                 <td className="py-1.5 text-right font-semibold">
                   -฿{formatThb(doc.wht_amount)}
                 </td>

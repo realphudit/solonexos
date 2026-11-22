@@ -1,21 +1,38 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   Cloud,
   KeyRound,
   LogOut,
   Save,
+  Shield,
   Sparkles,
   Trash2,
+  UserPlus,
+  Users,
 } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { PromptPayQrCard } from '../components/common/PromptPayQrCard';
 import {
+  ALL_PERMISSIONS,
+  PERMISSION_LABELS_TH,
+  ROLE_DESCRIPTIONS_TH,
+  ROLE_LABELS_TH,
+  hasPermission,
+} from '../domain/rbac';
+import {
   getActiveFirebaseConfig,
   type FirebaseWebConfig,
 } from '../services/firebaseClient';
-import type { BusinessMode, DemoCaseKey, ShopSettings } from '../types/solonexos';
+import type {
+  BusinessMode,
+  DemoCaseKey,
+  ShopSettings,
+  WorkspaceMember,
+  WorkspaceRole,
+} from '../types/solonexos';
 
 const EMPTY_FIREBASE_CONFIG: FirebaseWebConfig = {
   apiKey: '',
@@ -55,6 +72,10 @@ export const SettingsPage: React.FC = () => {
     signOutUser,
     seedLiveCloudFromCase,
     notify,
+    activeRole,
+    setPreviewRole,
+    orgWorkspaceId,
+    setOrgWorkspaceId,
   } = useSoloNex();
 
   const [form, setForm] = useState<ShopSettings>(dataset.settings);
@@ -74,6 +95,15 @@ export const SettingsPage: React.FC = () => {
   const [confirmSeedCase, setConfirmSeedCase] = useState<DemoCaseKey | null>(
     null,
   );
+  const [newMemberName, setNewMemberName] = useState('');
+  const [newMemberEmail, setNewMemberEmail] = useState('');
+  const [newMemberRole, setNewMemberRole] = useState<WorkspaceRole>('staff');
+  const [newMemberUid, setNewMemberUid] = useState('');
+  const [orgIdInput, setOrgIdInput] = useState(orgWorkspaceId);
+
+  useEffect(() => {
+    setOrgIdInput(orgWorkspaceId);
+  }, [orgWorkspaceId]);
 
   const handleSaveShop = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -210,7 +240,7 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
             <label className="block font-semibold text-slate-600 mb-1">
               เลขประจำตัวผู้เสียภาษี 13 หลัก
@@ -219,6 +249,18 @@ export const SettingsPage: React.FC = () => {
               type="text"
               value={form.taxId}
               onChange={(e) => setForm({ ...form, taxId: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-600 mb-1">
+              รหัสสาขา (00000 = สำนักงานใหญ่)
+            </label>
+            <input
+              type="text"
+              placeholder="00000"
+              value={form.branchCode ?? '00000'}
+              onChange={(e) => setForm({ ...form, branchCode: e.target.value })}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
             />
           </div>
@@ -361,10 +403,10 @@ export const SettingsPage: React.FC = () => {
         </div>
 
         {form.vatRegistered && (
-          <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div className="p-3 rounded-lg bg-sky-50 border border-sky-300 text-sky-900 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
             <span>
-              <strong>คำเตือนด้านกฎหมาย VAT:</strong> SoloNexOS v1.0 ออกแบบมาสำหรับผู้ประกอบการนอกระบบ VAT (ยังไม่มีระบบคำนวณ VAT 7%, ภาษีซื้อ-ขาย ภ.พ.30 หรือใบกำกับภาษีตามมาตรา 86/4 แห่งประมวลรัษฎากร) — หากกิจการจด VAT แล้ว โปรดใช้เอกสารจาก SoloNexOS เป็นเพียงใบแจ้งยอดภายในและออกใบกำกับภาษีจริงผ่านระบบบัญชีที่รองรับ
+              <strong>โหมดผู้ประกอบการจดทะเบียน VAT 7% เปิดใช้งานอยู่:</strong> คุณสามารถเลือกคิด VAT 7% (แยกนอก) ในหน้าสร้างใบเสนอราคา/ใบแจ้งหนี้ บันทึก Input VAT รายจ่าย และสร้างรายงาน ภ.พ.30 / e-Tax Summary JSON ได้ที่หน้า <strong>ศูนย์ภาษี &amp; e-Tax Bridge</strong> (หมายเหตุ: เอกสาร PDF/JSON จากระบบเป็นเอกสารเตรียมข้อมูลภายใน — ยังไม่ใช่ e-Tax Invoice ลงลายมือชื่อ CA ตาม ม.86/4)
             </span>
           </div>
         )}
@@ -478,7 +520,10 @@ export const SettingsPage: React.FC = () => {
                     เข้าสู่ระบบแล้ว: {authUser.email ?? authUser.uid}
                   </div>
                   <div className="text-[11px] font-mono text-emerald-800">
-                    Strict Path: users/{authUser.uid}/...
+                    Strict Path:{' '}
+                    {orgWorkspaceId
+                      ? `orgs/${orgWorkspaceId}/...`
+                      : `users/${authUser.uid}/...`}
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -586,6 +631,253 @@ export const SettingsPage: React.FC = () => {
             * กรุณาวาง Firebase Config ด้านบนหรือตั้งค่าในไฟล์ <code className="font-mono">.env</code> ก่อนจึงจะเข้าสู่ระบบ Live Cloud ได้ (ดูคู่มือใน <code className="font-mono">docs/FIREBASE_SETUP_5MIN.md</code>)
           </p>
         )}
+      </section>
+
+      {/* Team & Multi-User RBAC + Workspace Scope */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Users className="w-5 h-5 text-brand-navy" />
+            <h3 className="font-heading text-base font-bold text-brand-navy">
+              3. ทีมงาน สิทธิ์การใช้งาน (Multi-User RBAC) &amp; Org Workspace Scope
+            </h3>
+          </div>
+          <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 font-semibold">
+            Active Role: {ROLE_LABELS_TH[activeRole]}
+          </span>
+        </div>
+
+        {/* Role Preview Switcher (Demo Mode) */}
+        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-slate-700 flex items-center gap-1.5">
+              <Shield className="w-4 h-4 text-brand-emerald" />
+              ทดสอบสิทธิ์แต่ละบทบาท (Role Preview Switcher{storageMode === 'demo' ? ' — Demo Mode' : ' — อ้างอิงสิทธิ์จากรายชื่อทีมใน Live Mode'})
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {(['owner', 'accountant', 'staff', 'viewer'] as WorkspaceRole[]).map(
+              (r) => (
+                <button
+                  key={r}
+                  type="button"
+                  disabled={storageMode === 'live'}
+                  onClick={() => setPreviewRole(r)}
+                  className={`px-3 py-1.5 rounded-lg font-semibold border transition disabled:opacity-50 ${
+                    activeRole === r
+                      ? 'bg-brand-navy text-white border-brand-navy'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  {ROLE_LABELS_TH[r]}
+                </button>
+              ),
+            )}
+          </div>
+          <p className="text-[11px] text-slate-600">
+            {ROLE_DESCRIPTIONS_TH[activeRole]}
+          </p>
+        </div>
+
+        {/* Live Org Workspace Scope */}
+        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+          <div className="font-semibold text-slate-700">
+            ขอบเขตข้อมูล Live Cloud Firestore (Personal vs Organization Team)
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              placeholder="เว้นว่าง = ใช้ส่วนตัว users/{uid} · หรือระบุ orgId เช่น my-sme-team"
+              value={orgIdInput}
+              onChange={(e) => setOrgIdInput(e.target.value)}
+              className="flex-1 min-w-[240px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-[11px]"
+            />
+            <button
+              type="button"
+              onClick={() => setOrgWorkspaceId(orgIdInput)}
+              className="px-3 py-1.5 rounded-lg bg-brand-navy text-white font-semibold hover:bg-brand-navy-dark"
+            >
+              ใช้งาน Org Workspace นี้
+            </button>
+            {orgWorkspaceId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOrgIdInput('');
+                  setOrgWorkspaceId('');
+                }}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100"
+              >
+                กลับไปใช้ users/&#123;uid&#125;
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Path ปัจจุบันเมื่อเปิด Live Mode:{' '}
+            <code className="font-mono font-semibold">
+              {orgWorkspaceId ? `orgs/${orgWorkspaceId}/...` : 'users/{uid}/...'}
+            </code>{' '}
+            (บังคับสิทธิ์ระดับ Server ผ่าน <code>firestore.rules</code>)
+          </p>
+        </div>
+
+        {/* Team Roster Management */}
+        <div className="space-y-2.5">
+          <div className="font-semibold text-slate-700">
+            รายชื่อสมาชิกทีม ({(form.teamMembers ?? []).length} คน)
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+            <input
+              type="text"
+              placeholder="ชื่อสมาชิก"
+              value={newMemberName}
+              onChange={(e) => setNewMemberName(e.target.value)}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+            />
+            <input
+              type="email"
+              placeholder="อีเมล Firebase Auth"
+              value={newMemberEmail}
+              onChange={(e) => setNewMemberEmail(e.target.value)}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+            />
+            <input
+              type="text"
+              placeholder="Firebase UID (ถ้ามี)"
+              value={newMemberUid}
+              onChange={(e) => setNewMemberUid(e.target.value)}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-[11px]"
+            />
+            <select
+              value={newMemberRole}
+              onChange={(e) =>
+                setNewMemberRole(e.target.value as WorkspaceRole)
+              }
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+            >
+              <option value="accountant">Accountant (นักบัญชี)</option>
+              <option value="staff">Staff (ขาย/คลัง)</option>
+              <option value="viewer">Viewer (ดูรายงาน)</option>
+              <option value="owner">Owner (เจ้าของร่วม)</option>
+            </select>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!newMemberName.trim() || !newMemberEmail.trim()) {
+                  notify('error', 'กรุณาระบุชื่อและอีเมลสมาชิกทีม');
+                  return;
+                }
+                const nextMember: WorkspaceMember = {
+                  id: `MBR-${Date.now().toString(36).toUpperCase()}`,
+                  name: newMemberName.trim(),
+                  email: newMemberEmail.trim(),
+                  role: newMemberRole,
+                  uid: newMemberUid.trim() || undefined,
+                  addedAt: new Date().toISOString().slice(0, 10),
+                };
+                const nextList = [...(form.teamMembers ?? []), nextMember];
+                const ok = await saveSettings({ ...form, teamMembers: nextList });
+                if (ok) {
+                  setForm({ ...form, teamMembers: nextList });
+                  setNewMemberName('');
+                  setNewMemberEmail('');
+                  setNewMemberUid('');
+                }
+              }}
+              className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-brand-emerald text-white font-semibold hover:bg-emerald-700"
+            >
+              <UserPlus className="w-3.5 h-3.5" /> เพิ่มสมาชิก
+            </button>
+          </div>
+
+          {(form.teamMembers ?? []).length > 0 && (
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <th className="p-2.5 text-left">ชื่อสมาชิก</th>
+                    <th className="p-2.5 text-left">อีเมล / UID</th>
+                    <th className="p-2.5 text-left">บทบาท (Role)</th>
+                    <th className="p-2.5 text-right">จัดการ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(form.teamMembers ?? []).map((m) => (
+                    <tr key={m.id} className="border-b border-slate-100">
+                      <td className="p-2.5 font-semibold text-slate-800">{m.name}</td>
+                      <td className="p-2.5 text-slate-600">
+                        <div>{m.email}</div>
+                        {m.uid && <div className="text-[10px] font-mono text-slate-400">UID: {m.uid}</div>}
+                      </td>
+                      <td className="p-2.5">
+                        <span className="px-2 py-0.5 rounded-full bg-slate-100 font-semibold text-slate-800">
+                          {ROLE_LABELS_TH[m.role]}
+                        </span>
+                      </td>
+                      <td className="p-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextList = (form.teamMembers ?? []).filter(
+                              (x) => x.id !== m.id,
+                            );
+                            const ok = await saveSettings({
+                              ...form,
+                              teamMembers: nextList,
+                            });
+                            if (ok) setForm({ ...form, teamMembers: nextList });
+                          }}
+                          className="p-1 text-rose-600 hover:bg-rose-50 rounded"
+                          title="นำสมาชิกออก"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* Permission Matrix */}
+        <details className="border border-slate-200 rounded-lg p-3">
+          <summary className="cursor-pointer font-semibold text-brand-navy">
+            ดูตารางสิทธิ์ตามบทบาททั้งหมด (RBAC Permission Matrix — 4 Roles × 15 Capabilities)
+          </summary>
+          <div className="overflow-x-auto mt-3">
+            <table className="w-full text-[11px]">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <th className="p-2 text-left">ความสามารถ / สิทธิ์</th>
+                  <th className="p-2 text-center">Owner</th>
+                  <th className="p-2 text-center">Accountant</th>
+                  <th className="p-2 text-center">Staff</th>
+                  <th className="p-2 text-center">Viewer</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ALL_PERMISSIONS.map((perm) => (
+                  <tr key={perm} className="border-b border-slate-100">
+                    <td className="p-2 text-slate-700">{PERMISSION_LABELS_TH[perm]}</td>
+                    {(['owner', 'accountant', 'staff', 'viewer'] as WorkspaceRole[]).map(
+                      (r) => (
+                        <td key={r} className="p-2 text-center">
+                          {hasPermission(r, perm) ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600 inline" />
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
+                      ),
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
       </section>
 
       <ConfirmDialog

@@ -92,14 +92,20 @@ export function recalculateDocumentTotals(
   const grossAmount = round2(
     normalizedItems.reduce((sum, l) => sum + l.line_total, 0),
   );
+  const vatRate = Math.min(1, Math.max(0, Number(doc.vat_rate) || 0));
+  const vatAmount = vatRate > 0 ? round2(grossAmount * vatRate) : 0;
+  const grandTotal = round2(grossAmount + vatAmount);
   const whtRate = Math.min(1, Math.max(0, Number(doc.wht_rate) || 0));
   const whtAmount = round2(grossAmount * whtRate);
-  const netReceivable = round2(grossAmount - whtAmount);
+  const netReceivable = round2(grandTotal - whtAmount);
 
   return stripUndefined({
     ...doc,
     items: normalizedItems,
     gross_amount: grossAmount,
+    vat_rate: vatRate > 0 ? vatRate : undefined,
+    vat_amount: vatRate > 0 ? vatAmount : undefined,
+    grand_total: vatRate > 0 ? grandTotal : undefined,
     wht_rate: whtRate,
     wht_amount: whtAmount,
     net_receivable: netReceivable,
@@ -130,6 +136,7 @@ export function convertQuotationToInvoice(
     customer_id: qt.customer_id,
     customer_name: qt.customer_name,
     items: qt.items.map((line) => ({ ...line })),
+    vat_rate: qt.vat_rate,
     wht_rate: qt.wht_rate,
     gp_fee: qt.gp_fee,
     shipping_cost: qt.shipping_cost,
@@ -354,14 +361,20 @@ export function planRecordPayment(
   const remainingAfter = round2(Math.max(0, progress.remainingGross - appliedGross));
   const isFinal = remainingAfter <= 0.01;
 
+  const docVat =
+    doc.vat_amount ?? round2(doc.gross_amount * (doc.vat_rate ?? 0));
+  const instVat = isFinal
+    ? round2(docVat - progress.paidVat)
+    : round2(appliedGross * (doc.vat_rate || 0));
   const instWht = isFinal
     ? round2(doc.wht_amount - progress.paidWht)
     : round2(appliedGross * (doc.wht_rate || 0));
-  const instNet = round2(appliedGross - instWht);
+  const instNet = round2(appliedGross + instVat - instWht);
 
   const newPaidGross = isFinal
     ? doc.gross_amount
     : round2(progress.paidGross + appliedGross);
+  const newPaidVat = isFinal ? docVat : round2(progress.paidVat + instVat);
   const newPaidWht = isFinal
     ? doc.wht_amount
     : round2(progress.paidWht + instWht);
@@ -374,6 +387,7 @@ export function planRecordPayment(
     payment_id: `PAY-${doc.doc_id}-${prevPayments.length + 1}`,
     date: input.date,
     amount_gross: appliedGross,
+    vat_amount: instVat > 0 ? instVat : undefined,
     wht_amount: instWht,
     amount_net: instNet,
     method: input.method.trim() || 'โอนบัญชี/PromptPay',
@@ -386,6 +400,7 @@ export function planRecordPayment(
     paid_date: isFinal ? input.date : '',
     payments: [...prevPayments, paymentRecord],
     paid_amount: newPaidGross,
+    paid_vat_amount: newPaidVat > 0 ? newPaidVat : undefined,
     paid_wht_amount: newPaidWht,
     paid_net_amount: newPaidNet,
   });
@@ -491,8 +506,11 @@ export function planCreditNote(
   }
 
   const appliedGross = Math.min(amountGross, originalInv.gross_amount);
+  const vatRate = Math.min(1, Math.max(0, originalInv.vat_rate || 0));
+  const vatAmount = vatRate > 0 ? round2(appliedGross * vatRate) : 0;
+  const grandTotal = round2(appliedGross + vatAmount);
   const whtAmount = round2(appliedGross * (originalInv.wht_rate || 0));
-  const netReceivable = round2(appliedGross - whtAmount);
+  const netReceivable = round2(grandTotal - whtAmount);
   const cnId = generateNextId('CN-', existingDocIds);
 
   const shouldRestock = Boolean(input.restockItems && originalInv.stock_deducted);
@@ -556,6 +574,9 @@ export function planCreditNote(
     customer_name: originalInv.customer_name,
     items: cnItems,
     gross_amount: appliedGross,
+    vat_rate: vatRate > 0 ? vatRate : undefined,
+    vat_amount: vatRate > 0 ? vatAmount : undefined,
+    grand_total: vatRate > 0 ? grandTotal : undefined,
     wht_rate: originalInv.wht_rate,
     wht_amount: whtAmount,
     net_receivable: netReceivable,

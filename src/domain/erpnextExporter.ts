@@ -22,6 +22,7 @@ export interface ErpNextExportConfig {
   incomeAccount: string;
   cashBankAccount: string;
   whtReceivableAccount: string;
+  outputVatAccount: string;
   openingEquityAccount: string;
   defaultExpenseAccount: string;
   categoryAccountMap: Record<string, string>;
@@ -56,6 +57,7 @@ export function defaultErpNextConfig(
     incomeAccount: `Sales - ${companyAbbr}`,
     cashBankAccount: `Bank Account - ${companyAbbr}`,
     whtReceivableAccount: `Prepaid WHT Receivable - ${companyAbbr}`,
+    outputVatAccount: `VAT Output 7% - ${companyAbbr}`,
     openingEquityAccount: `Temporary Opening - ${companyAbbr}`,
     defaultExpenseAccount: `Administrative Expenses - ${companyAbbr}`,
     categoryAccountMap: {
@@ -330,6 +332,7 @@ export function buildErpNextImportBundle(
       const qtyVal = isReturn ? -Math.abs(line.qty) : line.qty;
       const uom = itemUnitMap.get(line.item_id) || 'Nos';
       const isParent = idx === 0;
+      const hasVat = (doc.vat_amount ?? 0) > 0;
       sinvRows.push([
         isParent ? doc.doc_id : '',
         isParent ? config.company : '',
@@ -352,6 +355,10 @@ export function buildErpNextImportBundle(
         config.incomeAccount,
         config.costCenter,
         !isCutover && doc.stock_deducted ? config.defaultWarehouse : '',
+        isParent && hasVat ? 'On Net Total' : '',
+        isParent && hasVat ? config.outputVatAccount : '',
+        isParent && hasVat ? 'VAT 7%' : '',
+        isParent && hasVat ? ((doc.vat_rate ?? 0.07) * 100).toFixed(2) : '',
       ]);
     });
   }
@@ -383,13 +390,17 @@ export function buildErpNextImportBundle(
         'items.income_account',
         'items.cost_center',
         'items.warehouse',
+        'taxes.charge_type',
+        'taxes.account_head',
+        'taxes.description',
+        'taxes.rate',
       ],
       sinvRows,
     ),
   });
 
   if (config.mode === 'replay') {
-    // 07_payment_entry.csv (Replay only — includes Paid + Partial installments with WHT deductions)
+    // 07_payment_entry.csv (Replay only — includes Paid + Partial installments with WHT deductions & VAT 7%)
     const peRows: (string | number)[][] = [];
     let peCount = 0;
 
@@ -407,6 +418,7 @@ export function buildErpNextImportBundle(
                   payment_id: `PAY-${doc.doc_id}`,
                   date: doc.paid_date || doc.date,
                   amount_gross: doc.gross_amount,
+                  vat_amount: doc.vat_amount,
                   wht_amount: doc.wht_amount,
                   amount_net: doc.net_receivable,
                   method: 'Wire Transfer',
@@ -416,6 +428,7 @@ export function buildErpNextImportBundle(
 
       for (const p of installments) {
         peCount += 1;
+        const allocatedGross = round2(p.amount_gross + (p.vat_amount ?? 0));
         peRows.push([
           'Receive',
           'Customer',
@@ -431,7 +444,7 @@ export function buildErpNextImportBundle(
           p.amount_net.toFixed(2),
           'Sales Invoice',
           doc.doc_id,
-          p.amount_gross.toFixed(2),
+          allocatedGross.toFixed(2),
           p.wht_amount > 0 ? config.whtReceivableAccount : '',
           p.wht_amount > 0 ? config.costCenter : '',
           p.wht_amount > 0 ? p.wht_amount.toFixed(2) : '',
@@ -551,6 +564,7 @@ export function buildErpNextImportBundle(
     `   - Income: ${config.incomeAccount}`,
     `   - Bank/Cash: ${config.cashBankAccount}`,
     `   - WHT Asset: ${config.whtReceivableAccount}`,
+    `   - Output VAT 7% (if VAT registered): ${config.outputVatAccount}`,
     `   - Opening Equity: ${config.openingEquityAccount}`,
     `   - Warehouse: ${config.defaultWarehouse}`,
     `   (Install erpnext_thailand if VAT 7% / PND 3 / PND 53 compliance is required.)`,

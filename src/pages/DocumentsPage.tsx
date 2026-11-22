@@ -341,7 +341,14 @@ export const DocumentsPage: React.FC = () => {
                     </div>
                   </td>
                   <td className="p-3 text-right font-semibold whitespace-nowrap">
-                    {doc.doc_type === 'CN' ? '-' : ''}฿{formatThb(doc.gross_amount)}
+                    <div>
+                      {doc.doc_type === 'CN' ? '-' : ''}฿{formatThb(doc.gross_amount)}
+                    </div>
+                    {(doc.vat_amount ?? 0) > 0 && (
+                      <div className="text-[11px] font-normal text-sky-700">
+                        +VAT ฿{formatThb(doc.vat_amount ?? 0)}
+                      </div>
+                    )}
                   </td>
                   <td className="p-3 text-right whitespace-nowrap">
                     <div className="text-slate-900 font-semibold">

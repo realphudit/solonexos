@@ -22,11 +22,18 @@ import {
   getTodayYmd,
 } from '../domain/calculations';
 import {
+  assertSafeDocId,
   convertQuotationToInvoice,
   generateNextId,
   type IssueCreditNoteInput,
   type RecordPaymentInput,
 } from '../domain/documentLifecycle';
+import {
+  assertPermission,
+  hasPermission,
+  ROLE_LABELS_TH,
+  type Permission,
+} from '../domain/rbac';
 import { createCaseASeed, getSeedDataset } from '../seed';
 import {
   clearRuntimeFirebaseConfig,
@@ -53,10 +60,12 @@ import type {
   SoloNexDataset,
   StockDirection,
   StorageMode,
+  WorkspaceRole,
 } from '../types/solonexos';
 
 const DEMO_CASE_PREF_KEY = 'solonexos_active_demo_case_v1';
 const STORAGE_MODE_PREF_KEY = 'solonexos_storage_mode_v1';
+const ORG_WORKSPACE_PREF_KEY = 'solonexos_org_workspace_id_v1';
 
 interface ToastMessage {
   id: number;
@@ -84,6 +93,11 @@ interface SoloNexContextValue {
   needsLiveAuth: boolean;
   firebaseConfigVersion: number;
   isLiveReady: boolean;
+  activeRole: WorkspaceRole;
+  setPreviewRole: (role: WorkspaceRole) => void;
+  can: (perm: Permission) => boolean;
+  orgWorkspaceId: string;
+  setOrgWorkspaceId: (orgId: string) => void;
   toast: ToastMessage | null;
   dismissToast: () => void;
   notify: (type: ToastMessage['type'], message: string) => void;
@@ -124,6 +138,11 @@ interface SoloNexContextValue {
     originalDocId: string,
     input: IssueCreditNoteInput,
   ) => Promise<boolean>;
+  updateWhtCertStatus: (
+    docId: string,
+    received: boolean,
+    certNo?: string,
+  ) => Promise<boolean>;
   cancelDocument: (docId: string) => Promise<boolean>;
   convertQtToInv: (qtDoc: BusinessDocument) => Promise<BusinessDocument | null>;
   addLedgerEntry: (entry: LedgerEntry) => Promise<boolean>;
@@ -147,6 +166,11 @@ function readInitialStorageMode(): StorageMode {
   if (typeof window === 'undefined') return 'demo';
   const saved = window.localStorage.getItem(STORAGE_MODE_PREF_KEY);
   return saved === 'live' ? 'live' : 'demo';
+}
+
+function readInitialOrgWorkspaceId(): string {
+  if (typeof window === 'undefined') return '';
+  return (window.localStorage.getItem(ORG_WORKSPACE_PREF_KEY) ?? '').trim();
 }
 
 function upsertById<T>(
@@ -182,6 +206,10 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [firebaseConfigVersion, setFirebaseConfigVersion] = useState(0);
+  const [previewRole, setPreviewRoleState] = useState<WorkspaceRole>('owner');
+  const [orgWorkspaceId, setOrgWorkspaceIdState] = useState<string>(
+    readInitialOrgWorkspaceId,
+  );
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [printTarget, setPrintTarget] = useState<BusinessDocument | null>(null);
 
@@ -223,12 +251,72 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
   const activeAdapter: StorageAdapter | null = useMemo(() => {
     if (storageMode === 'live') {
       if (services && authUser) {
-        return new FirestoreAdapter(services.db, authUser.uid);
+        return new FirestoreAdapter(
+          services.db,
+          authUser.uid,
+          orgWorkspaceId || undefined,
+        );
       }
       return null;
     }
     return new LocalStorageAdapter(demoCase);
-  }, [storageMode, demoCase, services, authUser]);
+  }, [storageMode, demoCase, services, authUser, orgWorkspaceId]);
+
+  const activeRole: WorkspaceRole = useMemo(() => {
+    if (storageMode !== 'live' || !authUser) {
+      return previewRole;
+    }
+    const members = dataset.settings.teamMembers ?? [];
+    const matched = members.find(
+      (m) =>
+        (m.uid && m.uid === authUser.uid) ||
+        (m.email &&
+          authUser.email &&
+          m.email.toLowerCase() === authUser.email.toLowerCase()),
+    );
+    return matched?.role ?? 'owner';
+  }, [authUser, dataset.settings.teamMembers, previewRole, storageMode]);
+
+  const can = useCallback(
+    (perm: Permission) => hasPermission(activeRole, perm),
+    [activeRole],
+  );
+
+  const setPreviewRole = useCallback(
+    (role: WorkspaceRole) => {
+      setPreviewRoleState(role);
+      notify(
+        'info',
+        `จำลองมุมมองบทบาท: ${ROLE_LABELS_TH[role]}`,
+      );
+    },
+    [notify],
+  );
+
+  const setOrgWorkspaceId = useCallback(
+    (rawOrgId: string) => {
+      const trimmed = rawOrgId.trim();
+      try {
+        const cleanOrg = trimmed
+          ? assertSafeDocId(trimmed, 'Organization Workspace ID')
+          : '';
+        setOrgWorkspaceIdState(cleanOrg);
+        window.localStorage.setItem(ORG_WORKSPACE_PREF_KEY, cleanOrg);
+        notify(
+          'info',
+          cleanOrg
+            ? `ตั้งค่า Live Workspace เป็นทีมร่วมกัน: orgs/${cleanOrg}`
+            : 'ตั้งค่า Live Workspace เป็นบัญชีส่วนตัว: users/{uid}',
+        );
+      } catch (err) {
+        notify(
+          'error',
+          err instanceof Error ? err.message : 'Org Workspace ID ไม่ถูกต้อง',
+        );
+      }
+    },
+    [notify],
+  );
 
   const refreshFromStorage = useCallback(async () => {
     if (storageMode === 'live') {
@@ -274,6 +362,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           return;
         }
         if (!authUser) {
+          setPreviewRoleState('owner');
           setStorageModeState('live');
           window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'live');
           setActivePage('settings');
@@ -283,6 +372,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           );
           return;
         }
+        setPreviewRoleState('owner');
       }
       setStorageModeState(mode);
       window.localStorage.setItem(STORAGE_MODE_PREF_KEY, mode);
@@ -321,9 +411,14 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
       fn: (adapter: StorageAdapter) => Promise<T>,
       onSuccessPatch: (result: T, prev: SoloNexDataset) => SoloNexDataset,
       successMessage?: string,
+      requiredPermission?: Permission,
+      actionLabel?: string,
     ): Promise<T | null> => {
       setMutating(true);
       try {
+        if (requiredPermission) {
+          assertPermission(activeRole, requiredPermission, actionLabel);
+        }
         const adapter = requireAdapter();
         const result = await fn(adapter);
         setDataset((prev) => onSuccessPatch(result, prev));
@@ -341,7 +436,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
         setMutating(false);
       }
     },
-    [notify, requireAdapter],
+    [activeRole, notify, requireAdapter],
   );
 
   const asOfDate =
@@ -500,6 +595,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
         (adapter) => adapter.saveSettings(next),
         (settings, prev) => ({ ...prev, settings }),
         'บันทึกการตั้งค่าร้านค้าเรียบร้อย',
+        'settings:write',
+        'บันทึกการตั้งค่าร้านค้า/ทีมงาน',
       );
       return saved !== null;
     },
@@ -513,6 +610,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           adapter.saveSettings({ ...dataset.settings, businessMode: mode }),
         (settings, prev) => ({ ...prev, settings }),
         `สลับโหมดธุรกิจเป็น ${mode === 'service' ? 'งานบริการ (Service)' : 'ขายสินค้า/สต็อก (Retail)'}`,
+        'settings:write',
+        'สลับโหมดธุรกิจ',
       );
       return saved !== null;
     },
@@ -528,6 +627,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           customers: upsertById(prev.customers, c, (x) => x.customer_id),
         }),
         `บันทึกข้อมูลลูกค้า ${customer.name} แล้ว`,
+        'customers:write',
+        'บันทึกข้อมูลลูกค้า',
       );
       return saved !== null;
     },
@@ -546,6 +647,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           customers: prev.customers.filter((c) => c.customer_id !== id),
         }),
         `ลบลูกค้า ${customerId} แล้ว`,
+        'customers:write',
+        'ลบข้อมูลลูกค้า',
       );
       return res !== null;
     },
@@ -561,6 +664,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           items: upsertById(prev.items, it, (x) => x.item_id),
         }),
         `บันทึกรายการ ${item.name} แล้ว`,
+        'items:write',
+        'บันทึกข้อมูลสินค้า/บริการ',
       );
       return saved !== null;
     },
@@ -579,6 +684,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           items: prev.items.filter((it) => it.item_id !== id),
         }),
         `ลบรายการ ${itemId} แล้ว`,
+        'items:write',
+        'ลบสินค้า/บริการ',
       );
       return res !== null;
     },
@@ -601,6 +708,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           stockLedger: [...prev.stockLedger, p.stockMove],
         }),
         `บันทึกปรับสต็อก (${direction}) ${qty} หน่วยเรียบร้อย`,
+        'stock:adjust',
+        'ปรับยอดสต็อกสินค้า',
       );
       return plan !== null;
     },
@@ -616,6 +725,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           documents: upsertById(prev.documents, d, (x) => x.doc_id, true),
         }),
         `บันทึกฉบับร่าง ${doc.doc_id} เรียบร้อย`,
+        'documents:draft',
+        'สร้าง/แก้ไขเอกสาร Draft',
       );
       return saved !== null;
     },
@@ -634,6 +745,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           documents: prev.documents.filter((d) => d.doc_id !== id),
         }),
         `ลบฉบับร่าง ${docId} แล้ว`,
+        'documents:draft',
+        'ลบเอกสาร Draft',
       );
       return res !== null;
     },
@@ -661,6 +774,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           };
         },
         `ยืนยันเอกสาร ${docId} (Submit) สำเร็จ`,
+        'documents:submit',
+        'ยืนยันเอกสาร (Submit)',
       );
       return plan !== null;
     },
@@ -686,6 +801,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           };
         },
         `บันทึกรับชำระเงิน ${docId} เรียบร้อย`,
+        'documents:payment',
+        'บันทึกรับชำระเงิน',
       );
       return plan !== null;
     },
@@ -712,6 +829,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           };
         },
         `บันทึกรับชำระสำหรับ ${docId} เรียบร้อย`,
+        'documents:payment',
+        'บันทึกรับชำระ/มัดจำ',
       );
       return plan !== null;
     },
@@ -738,8 +857,35 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           };
         },
         `ออกใบลดหนี้อ้างอิง ${originalDocId} เรียบร้อย`,
+        'documents:credit_note',
+        'ออกใบลดหนี้ (CN)',
       );
       return plan !== null;
+    },
+    [runMutation],
+  );
+
+  const updateWhtCertStatus = useCallback(
+    async (
+      docId: string,
+      received: boolean,
+      certNo?: string,
+    ): Promise<boolean> => {
+      const updated = await runMutation(
+        (adapter) => adapter.updateWhtCertStatus(docId, received, certNo),
+        (nextDoc, prev) => ({
+          ...prev,
+          documents: prev.documents.map((d) =>
+            d.doc_id === docId ? nextDoc : d,
+          ),
+        }),
+        received
+          ? `บันทึกได้รับ 50 ทวิ สำหรับ ${docId} แล้ว`
+          : `เปลี่ยนสถานะ 50 ทวิ ${docId} เป็นรอเอกสาร`,
+        'documents:credit_note',
+        'อัปเดตสถานะใบหัก ณ ที่จ่าย 50 ทวิ',
+      );
+      return updated !== null;
     },
     [runMutation],
   );
@@ -768,6 +914,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           };
         },
         `ยกเลิกเอกสาร ${docId} (และคืนสต็อกถ้ามี) เรียบร้อย`,
+        'documents:cancel',
+        'ยกเลิกเอกสาร',
       );
       return plan !== null;
     },
@@ -794,6 +942,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           documents: upsertById(prev.documents, d, (x) => x.doc_id, true),
         }),
         `แปลง ${qtDoc.doc_id} → ฉบับร่าง ${draftInv.doc_id} สำเร็จ`,
+        'documents:draft',
+        'แปลงใบเสนอราคาเป็นใบแจ้งหนี้',
       );
       return saved;
     },
@@ -815,6 +965,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           ledger: upsertById(prev.ledger, e, (x) => x.entry_id, true),
         }),
         `บันทึกรายการบัญชี ${entry.entry_id} เรียบร้อย`,
+        'ledger:write',
+        'บันทึกรายจ่ายดำเนินงาน / ภาษีซื้อ',
       );
       return saved !== null;
     },
@@ -833,6 +985,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           ledger: prev.ledger.filter((e) => e.entry_id !== id),
         }),
         `ลบรายการบัญชี ${entryId} แล้ว`,
+        'ledger:delete',
+        'ลบรายการบัญชี',
       );
       return res !== null;
     },
@@ -849,6 +1003,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           return { ...prev, customers: Array.from(map.values()) };
         },
         `นำเข้าข้อมูลลูกค้า ${rows.length} รายการสำเร็จ`,
+        'csv:import',
+        'นำเข้าข้อมูลลูกค้าจาก CSV',
       );
       return imported ? imported.length : null;
     },
@@ -865,6 +1021,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           return { ...prev, items: Array.from(map.values()) };
         },
         `นำเข้าสินค้า/บริการ ${rows.length} รายการ (คงสต็อกเดิมของ SKU เดิมไว้อย่างปลอดภัย)`,
+        'csv:import',
+        'นำเข้าข้อมูลสินค้า/บริการจาก CSV',
       );
       return imported ? imported.length : null;
     },
@@ -881,6 +1039,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           return { ...prev, ledger: Array.from(map.values()) };
         },
         `นำเข้ารายการบัญชี ${rows.length} รายการสำเร็จ`,
+        'csv:import',
+        'นำเข้าสมุดบัญชีจาก CSV',
       );
       return imported ? imported.length : null;
     },
@@ -907,7 +1067,12 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       setMutating(true);
       try {
-        const adapter = new FirestoreAdapter(s.db, authUser.uid);
+        assertPermission(activeRole, 'csv:import', 'อัปโหลดข้อมูลตัวอย่างขึ้น Cloud');
+        const adapter = new FirestoreAdapter(
+          s.db,
+          authUser.uid,
+          orgWorkspaceId || undefined,
+        );
         const seed = getSeedDataset(key);
         // Strip demoAsOfDate so Live Cloud always uses today's real Bangkok date
         const { demoAsOfDate: _omit, ...liveBaseSettings } = seed.settings;
@@ -938,7 +1103,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
         setMutating(false);
       }
     },
-    [authUser, notify],
+    [activeRole, authUser, notify, orgWorkspaceId],
   );
 
   const value: SoloNexContextValue = {
@@ -961,6 +1126,11 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     needsLiveAuth,
     firebaseConfigVersion,
     isLiveReady,
+    activeRole,
+    setPreviewRole,
+    can,
+    orgWorkspaceId,
+    setOrgWorkspaceId,
     toast,
     dismissToast,
     notify,
@@ -987,6 +1157,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     markDocumentPaid,
     recordPayment,
     issueCreditNote,
+    updateWhtCertStatus,
     cancelDocument,
     convertQtToInv,
     addLedgerEntry,

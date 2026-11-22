@@ -1,0 +1,250 @@
+import { describe, expect, it } from 'vitest';
+import { createCaseASeed, createCaseBSeed } from '../src/seed';
+import {
+  calculateDashboardMetrics,
+  getDocumentPaymentProgress,
+} from '../src/domain/calculations';
+import {
+  planCreditNote,
+  planDocumentSubmission,
+  planRecordPayment,
+  recalculateDocumentTotals,
+} from '../src/domain/documentLifecycle';
+import { UTF8_BOM } from '../src/domain/csvBridge';
+import {
+  buildETaxSummaryJson,
+  buildPp30Report,
+  buildWht50TawiSummary,
+  calculateThaiPitProgressiveTax,
+  estimateThaiPersonalIncomeTax,
+  exportPp30InputVatCsv,
+  exportPp30OutputVatCsv,
+  exportWht50TawiCsv,
+} from '../src/domain/thaiTaxReports';
+import type { BusinessDocument, LedgerEntry } from '../src/types/solonexos';
+
+describe('VAT 7% Document Math, PP.30, 50 Tawi & Thai PIT (PND 90/94)', () => {
+  it('computes VAT 7% + WHT 3% on pre-VAT base, 50/50 Partial payments, and VAT Credit Note', () => {
+    const draftVat = recalculateDocumentTotals({
+      doc_id: 'INV-VAT-01',
+      doc_type: 'INV',
+      date: '2027-01-15',
+      due_date: '2027-01-22',
+      customer_id: 'CUST-A01',
+      customer_name: 'บริษัท ขอนแก่น ฟู้ดเทค จำกัด',
+      items: [
+        {
+          item_id: 'SRV-01',
+          item_name: 'บริการที่ปรึกษา',
+          qty: 1,
+          unit_price: 10000,
+          cost_price: 0,
+          line_total: 10000,
+        },
+      ],
+      vat_rate: 0.07,
+      wht_rate: 0.03,
+      gp_fee: 0,
+      shipping_cost: 0,
+      ad_spend: 0,
+      status: 'Draft',
+      paid_date: '',
+      stock_deducted: false,
+    });
+
+    expect(draftVat.gross_amount).toBe(10000);
+    expect(draftVat.vat_rate).toBe(0.07);
+    expect(draftVat.vat_amount).toBe(700);
+    expect(draftVat.grand_total).toBe(10700);
+    expect(draftVat.wht_amount).toBe(300); // 3% of pre-VAT 10,000 (NOT 10,700)
+    expect(draftVat.net_receivable).toBe(10400);
+
+    const caseA = createCaseASeed();
+    const subPlan = planDocumentSubmission(draftVat, caseA.items, [], []);
+    const pay1 = planRecordPayment(
+      subPlan.updatedDoc,
+      [subPlan.ledgerEntry!],
+      ['LED-01'],
+      {
+        amountGross: 5000,
+        date: '2027-01-16',
+        method: 'PromptPay QR',
+      },
+    );
+    expect(pay1.updatedDoc.status).toBe('Partial');
+    expect(pay1.updatedDoc.payments?.[0].amount_gross).toBe(5000);
+    expect(pay1.updatedDoc.payments?.[0].vat_amount).toBe(350);
+    expect(pay1.updatedDoc.payments?.[0].wht_amount).toBe(150);
+    expect(pay1.updatedDoc.payments?.[0].amount_net).toBe(5200);
+
+    const prog1 = getDocumentPaymentProgress(pay1.updatedDoc);
+    expect(prog1.paidVat).toBe(350);
+    expect(prog1.remainingVat).toBe(350);
+    expect(prog1.remainingNet).toBe(5200);
+
+    const pay2 = planRecordPayment(
+      pay1.updatedDoc,
+      [
+        ...pay1.updatedLedgerEntries,
+        ...pay1.newLedgerEntries,
+      ],
+      ['LED-01', 'LED-PAY-01'],
+      {
+        amountGross: 5000,
+        date: '2027-01-20',
+        method: 'โอนเงิน',
+      },
+    );
+    expect(pay2.updatedDoc.status).toBe('Paid');
+    expect(pay2.updatedDoc.paid_vat_amount).toBe(700);
+    expect(pay2.updatedDoc.payments?.[1].amount_net).toBe(5200);
+
+    const cnPlan = planCreditNote(pay2.updatedDoc, [], [], [], [], {
+      date: '2027-01-25',
+      amountGross: 2000,
+      reason: 'ส่วนลดหลังการขาย',
+      restockItems: false,
+    });
+    expect(cnPlan.creditNoteDoc.gross_amount).toBe(2000);
+    expect(cnPlan.creditNoteDoc.vat_amount).toBe(140);
+    expect(cnPlan.creditNoteDoc.grand_total).toBe(2140);
+    expect(cnPlan.creditNoteDoc.wht_amount).toBe(60);
+    expect(cnPlan.creditNoteDoc.net_receivable).toBe(2080);
+  });
+
+  it('builds PP.30 Output/Input VAT report, CSV exports & e-Tax Summary JSON cleanly', () => {
+    const caseA = createCaseASeed();
+    const vatInv: BusinessDocument = {
+      ...recalculateDocumentTotals({
+        doc_id: 'INV-VAT-99',
+        doc_type: 'INV',
+        date: '2027-01-28',
+        due_date: '2027-02-04',
+        customer_id: 'CUST-A01',
+        customer_name: 'บริษัท ขอนแก่น ฟู้ดเทค จำกัด',
+        items: [
+          {
+            item_id: 'SRV-01',
+            item_name: 'วางระบบ ERP',
+            qty: 1,
+            unit_price: 10000,
+            cost_price: 0,
+            line_total: 10000,
+          },
+        ],
+        vat_rate: 0.07,
+        wht_rate: 0.03,
+        gp_fee: 0,
+        shipping_cost: 0,
+        ad_spend: 0,
+        status: 'Submitted',
+        paid_date: '',
+        stock_deducted: false,
+      }),
+    };
+    const cnVat = planCreditNote(vatInv, caseA.items, [], [], [], {
+      date: '2027-01-29',
+      amountGross: 2000,
+      reason: 'ลดราคาบริการ',
+      restockItems: false,
+    }).creditNoteDoc;
+
+    const inputVatExpense: LedgerEntry = {
+      entry_id: 'LED-EXP-VAT-01',
+      date: '2027-01-20',
+      type: 'EXPENSE',
+      category: 'ซอฟต์แวร์และ AI Tools',
+      doc_ref: 'TIV-2027-001',
+      customer_id: '',
+      description: 'เช่า Server + VAT',
+      amount: 3000,
+      wht_amount: 0,
+      status: 'Paid',
+      note: 'มีใบกำกับภาษีซื้อ',
+      vat_amount: 210,
+      vendor_name: 'Thai Cloud Co., Ltd.',
+      vendor_tax_id: '0105560000123',
+      tax_invoice_no: 'TIV-2027-001',
+    };
+
+    const vatDataset = {
+      ...caseA,
+      settings: { ...caseA.settings, vatRegistered: true, branchCode: '00000' },
+      documents: [...caseA.documents, vatInv, cnVat],
+      ledger: [...caseA.ledger, inputVatExpense],
+    };
+
+    const pp30 = buildPp30Report(vatDataset, '2027-01');
+    expect(pp30.totalSalesBase).toBe(8000);
+    expect(pp30.outputVat).toBe(560);
+    expect(pp30.totalPurchaseBase).toBe(3000);
+    expect(pp30.inputVat).toBe(210);
+    expect(pp30.netVatPayable).toBe(350);
+    expect(pp30.isCreditCarryForward).toBe(false);
+
+    const metrics = calculateDashboardMetrics(
+      vatDataset.documents,
+      vatDataset.ledger,
+      'service',
+      '2027-01-31',
+    );
+    expect(metrics.outputVatTotal).toBe(560);
+    expect(metrics.inputVatTotal).toBe(210);
+    expect(metrics.netVatPayable).toBe(350);
+
+    expect(exportPp30OutputVatCsv(pp30).startsWith(UTF8_BOM)).toBe(true);
+    expect(exportPp30InputVatCsv(pp30).startsWith(UTF8_BOM)).toBe(true);
+
+    const eTaxJson = JSON.parse(buildETaxSummaryJson(vatDataset, '2027-01'));
+    expect(eTaxJson.schemaVersion).toBe('solonexos-etax-bridge/1.0');
+    expect(eTaxJson.isLegallySignedETax).toBe(false);
+    expect(eTaxJson.pp30Summary.netVatPayable).toBe(350);
+  });
+
+  it('tracks 50 Tawi WHT receivables accurately on Case A (3,060 THB)', () => {
+    const caseA = createCaseASeed();
+    const firstWhtDocId = caseA.documents.find((d) => d.wht_amount > 0 && d.status !== 'Draft')!.doc_id;
+    const withOneReceived = {
+      ...caseA,
+      documents: caseA.documents.map((d) =>
+        d.doc_id === firstWhtDocId
+          ? { ...d, wht_cert_received: true, wht_cert_no: 'WHT-69-001' }
+          : d,
+      ),
+    };
+
+    const summary = buildWht50TawiSummary(withOneReceived, '2027');
+    expect(summary.totalWhtAmount).toBe(3060);
+    expect(summary.collectedCount).toBe(1);
+    expect(summary.pendingCount).toBe(summary.rows.length - 1);
+    expect(exportWht50TawiCsv(summary).startsWith(UTF8_BOM)).toBe(true);
+  });
+
+  it('computes Thai progressive PIT brackets and Flat vs Actual deductions for PND 90/94', () => {
+    expect(calculateThaiPitProgressiveTax(0)).toBe(0);
+    expect(calculateThaiPitProgressiveTax(150_000)).toBe(0);
+    expect(calculateThaiPitProgressiveTax(300_000)).toBe(7500);
+    expect(calculateThaiPitProgressiveTax(500_000)).toBe(27500);
+    expect(calculateThaiPitProgressiveTax(1_000_000)).toBe(115000);
+
+    const caseA = createCaseASeed();
+    const pitA = estimateThaiPersonalIncomeTax(caseA, '2027', {
+      incomeSection: '40(2)',
+    });
+    expect(pitA.annualGrossIncome).toBe(118500);
+    expect(pitA.flat.expenseDeduction).toBe(59250);
+    expect(pitA.flat.netTaxableIncome).toBe(0);
+    expect(pitA.flat.netTaxPayable).toBe(-3060);
+    expect(pitA.pnd94.applicable).toBe(false);
+
+    const caseB = createCaseBSeed();
+    const pitB = estimateThaiPersonalIncomeTax(caseB, '2027', {
+      incomeSection: '40(8)',
+    });
+    expect(pitB.annualGrossIncome).toBe(144630);
+    expect(pitB.actualDeductibleExpenses).toBe(114523);
+    expect(pitB.flat.expenseDeduction).toBeCloseTo(86778, 2);
+    expect(pitB.pnd94.applicable).toBe(true);
+    expect(pitB.pnd94.h1HalfAllowance).toBe(30000);
+  });
+});

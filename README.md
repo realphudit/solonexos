@@ -14,7 +14,7 @@ Repository นี้รวมทั้ง **Pro Consulting Stack** และ **C
 | **Pro Stack (SPA)** | `src/` (Root) | React 18 + Vite + TypeScript + Tailwind CSS v3 + Firebase Web SDK v11 + Chart.js + PapaParse + Vitest พร้อมใช้ระดับ Production |
 | **Classroom Lite** | [`classroom-lite/index.html`](classroom-lite/index.html) | เวอร์ชันไฟล์เดียว (Zero Build) เปิดใช้งานได้ทันทีในห้องอบรมหรือแจกผู้ประกอบการเริ่มต้น |
 | **Seed Data (CSV)** | [`seed-data/`](seed-data) | ไฟล์ตัวอย่าง UTF-8 BOM (6 ไฟล์) สำหรับ Case A (`KKN Solo Studio` — บริการ) และ Case B (`Isan Craft & Snack` — ค้าปลีก/สต็อก) |
-| **Documentation** | [`docs/`](docs) | [`SOLONEXOS_SCHEMA.md`](docs/SOLONEXOS_SCHEMA.md), [`FIREBASE_SETUP_5MIN.md`](docs/FIREBASE_SETUP_5MIN.md), [`ARCHITECTURE_PROMPT.md`](docs/ARCHITECTURE_PROMPT.md) |
+| **Documentation** | [`docs/`](docs) | [`SOLONEXOS_SCHEMA.md`](docs/SOLONEXOS_SCHEMA.md), [`FIREBASE_SETUP_5MIN.md`](docs/FIREBASE_SETUP_5MIN.md), [`ARCHITECTURE_PROMPT.md`](docs/ARCHITECTURE_PROMPT.md), [`SCALE_TO_ERPNEXT_ROADMAP.md`](docs/SCALE_TO_ERPNEXT_ROADMAP.md) |
 
 ---
 
@@ -23,18 +23,19 @@ Repository นี้รวมทั้ง **Pro Consulting Stack** และ **C
 1. **Client-Side Atomic Transactions Only:** ใช้ `runTransaction()` ของ Firestore Web SDK v11 ตัดสต็อกสินค้าและลงบัญชีฝั่ง Client (อ่านเอกสารให้ครบทุกบรรทัดก่อนเขียน — *All Reads Before Writes*) — **ไม่ใช้ Firebase Cloud Functions** (ซึ่งบังคับ Blaze Plan)
 2. **Zero Cloud Storage Dependency:** ไม่ใช้ `firebase/storage` — การออกใบเสนอราคา / ใบแจ้งหนี้ / ใบเสร็จรับเงิน PDF ใช้ **`@media print` A4 ฟอนต์ Sarabun** ผ่าน Browser `Ctrl+P → Save as PDF` คมชัดและฟรี 100%
 3. **Pure Static SPA:** Deploy ได้ฟรีบน Firebase Hosting หรือ GitHub Pages — ไม่ใช้ Next.js SSR
-4. **Strict `uid` Isolation Security Rules:** บังคับแยกข้อมูลรายบุคคลใต้ `users/{uid}/...` ตาม [`firestore.rules`](firestore.rules) พร้อม Field Validation และล็อก `stock_ledger` เป็น Append-only (`allow update: if false;`)
+4. **Strict `uid` Isolation & Multi-User Org RBAC:** บังคับแยกข้อมูลรายบุคคลใต้ `users/{uid}/...` และรองรับทีมงานร่วมกันใต้ **`orgs/{orgId}/...` (4 บทบาท: `owner`, `accountant`, `staff`, `viewer`)** ตาม [`firestore.rules`](firestore.rules) พร้อม Field Validation และล็อก `stock_ledger` เป็น Append-only (`allow update: if false;`)
 
 ---
 
-## โครงสร้างข้อมูล 6 Collections (ภายใต้ `users/{uid}/...`)
+## โครงสร้างข้อมูล & ความสามารถ Phase 2 (ภายใต้ `users/{uid}/...` หรือ `orgs/{orgId}/...`)
 
-1. `settings/profile` — ตั้งค่าร้านค้า, เลขผู้เสียภาษี 13 หลัก, โหมดธุรกิจ (`service` / `retail`), อัตรา WHT เริ่มต้น, บัญชีธนาคาร และ **PromptPay ID** (สร้าง EMVCo QR บน A4 PDF แบบ Offline 100%)
-2. `customers/{customerId}` — ลูกค้าและช่องทางขาย (`B2B`, `SME`, `Retail`, `Platform`)
+1. `settings/profile` — ตั้งค่าร้านค้า, เลขผู้เสียภาษี 13 หลัก, **รหัสสาขา (`branchCode`)**, โหมดธุรกิจ (`service` / `retail`), **โหมด VAT 7%**, อัตรา WHT เริ่มต้น, บัญชีธนาคาร, **PromptPay ID** (สร้าง EMVCo QR บน A4 PDF แบบ Offline 100%) และรายชื่อสมาชิกทีม **RBAC**
+2. `customers/{customerId}` — ลูกค้าและช่องทางขาย (`B2B`, `SME`, `Retail`, `Platform`) พร้อมรหัสสาขา
 3. `items/{itemId}` — แพ็กเกจบริการ (`Service`) หรือสินค้าคุมสต็อก (`Product` พร้อม `current_stock` และ `reorder_point`)
-4. `documents/{docId}` — เอกสารซื้อขาย `QT` / `INV` / **`CN` (ใบลดหนี้)** คุมสถานะ `Draft → Submitted → Partial (มัดจำ/งวด) → Paid / Cancelled` พร้อม **1-Click QT → INV**, **Credit Note คืนสต็อก** และ **PromptPay QR + ประวัติรับชำระบนใบ A4**
-5. `ledger/{entryId}` — สมุดบัญชีรายรับ-รายจ่าย (`INCOME` / `EXPENSE`) พร้อมยอดภาษีถูกหัก ณ ที่จ่าย (`wht_amount`) และบันทึกงวดรับชำระ / ใบลดหนี้อัตโนมัติ
+4. `documents/{docId}` — เอกสารซื้อขาย `QT` / `INV` / **`CN` (ใบลดหนี้)** คุมสถานะ `Draft → Submitted → Partial (มัดจำ/งวด) → Paid / Cancelled` พร้อม **1-Click QT → INV**, **VAT 7% (แยกคำนวณ WHT จากฐานก่อน VAT)**, **Credit Note คืนสต็อก** และ **PromptPay QR + ประวัติรับชำระบนใบ A4**
+5. `ledger/{entryId}` — สมุดบัญชีรายรับ-รายจ่าย (`INCOME` / `EXPENSE` + Input VAT ภาษีซื้อ), ยอดภาษีถูกหัก ณ ที่จ่าย (`wht_amount`) และบันทึกงวดรับชำระ / ใบลดหนี้อัตโนมัติ
 6. `stock_ledger/{moveId}` — บัญชีเคลื่อนไหวสต็อกแบบ Append-only (`IN` / `OUT`) เพื่อ Audit Trail
+7. **ศูนย์ภาษีไทย & e-Tax Bridge (`TaxCenterPage`):** สรุปรายงาน **ภ.พ.30 (ภาษีขาย–ภาษีซื้อ)** + Export `etax_summary.json`, ทะเบียนติดตามหนังสือรับรอง **50 ทวิ**, และโปรแกรมคำนวณเปรียบเทียบ **ภ.ง.ด.94 / ภ.ง.ด.90** (หักเหมา vs หักตามจริง) — ดูแผนขยายสู่ ERPNext v15 ได้ใน [`SCALE_TO_ERPNEXT_ROADMAP.md`](docs/SCALE_TO_ERPNEXT_ROADMAP.md)
 
 ### มาตรฐาน 1-Click CSV Bridge (ครบ 5 ตาราง · UTF-8 with BOM) & ERPNext v15 Migration Bundle
 - **Import / Export หลัก (8 / 8 / 11 คอลัมน์):**

@@ -9,6 +9,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useSoloNex } from '../../context/SoloNexContext';
+import { ROLE_LABELS_TH } from '../../domain/rbac';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 
 export const Topbar: React.FC<{ onToggleMobileMenu: () => void }> = ({
@@ -26,6 +27,9 @@ export const Topbar: React.FC<{ onToggleMobileMenu: () => void }> = ({
     resetDemoToSeed,
     dataset,
     setActivePage,
+    activeRole,
+    setPreviewRole,
+    orgWorkspaceId,
   } = useSoloNex();
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
@@ -67,6 +71,25 @@ export const Topbar: React.FC<{ onToggleMobileMenu: () => void }> = ({
                 {mutating && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">
                     <Loader2 className="w-3 h-3 animate-spin" /> กำลังบันทึก...
+                  </span>
+                )}
+                {activeRole !== 'owner' && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-100 text-indigo-800">
+                    สิทธิ์: {ROLE_LABELS_TH[activeRole]}
+                    {storageMode === 'demo' && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewRole('owner')}
+                        className="underline hover:text-indigo-950"
+                      >
+                        (กลับเป็น Owner)
+                      </button>
+                    )}
+                  </span>
+                )}
+                {orgWorkspaceId && isLiveReady && (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    orgs/{orgWorkspaceId}
                   </span>
                 )}
               </div>

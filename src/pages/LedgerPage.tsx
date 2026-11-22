@@ -1,8 +1,12 @@
 import React, { useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
-import { getTodayYmd, isSyntheticSummaryExpense } from '../domain/calculations';
-import { generateNextId } from '../domain/documentLifecycle';
+import {
+  getTodayYmd,
+  isSyntheticSummaryExpense,
+  round2,
+} from '../domain/calculations';
+import { generateNextId, stripUndefined } from '../domain/documentLifecycle';
 import { formatThaiDate, formatThb } from '../domain/formatters';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { StatusBadge } from '../components/common/StatusBadge';
@@ -38,6 +42,11 @@ export const LedgerPage: React.FC = () => {
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState<number>(0);
   const [note, setNote] = useState('');
+  const [hasInputVat, setHasInputVat] = useState(false);
+  const [inputVatAmount, setInputVatAmount] = useState<number>(0);
+  const [taxInvoiceNo, setTaxInvoiceNo] = useState('');
+  const [vendorName, setVendorName] = useState('');
+  const [vendorTaxId, setVendorTaxId] = useState('');
 
   const recognizedDocIds = new Set(
     dataset.documents
@@ -92,24 +101,39 @@ export const LedgerPage: React.FC = () => {
         'LED-EXP-',
         dataset.ledger.map((l) => l.entry_id),
       );
-      const entry: LedgerEntry = {
+      const cleanAmount = Math.max(0.01, Number(amount) || 0);
+      const entry: LedgerEntry = stripUndefined({
         entry_id: nextId,
         date: entryDate,
         type: 'EXPENSE',
         category,
-        doc_ref: nextId,
+        doc_ref: taxInvoiceNo.trim() || nextId,
         customer_id: '',
         description: description.trim() || category,
-        amount: Math.max(0.01, Number(amount) || 0),
+        amount: cleanAmount,
         wht_amount: 0,
         status: 'Paid',
         note: note.trim() || 'บันทึกรายจ่ายดำเนินงาน',
-      };
+        vat_amount:
+          hasInputVat && inputVatAmount > 0 ? round2(inputVatAmount) : undefined,
+        tax_invoice_no: hasInputVat
+          ? taxInvoiceNo.trim() || undefined
+          : undefined,
+        vendor_name: hasInputVat ? vendorName.trim() || undefined : undefined,
+        vendor_tax_id: hasInputVat
+          ? vendorTaxId.trim() || undefined
+          : undefined,
+      });
       const ok = await addLedgerEntry(entry);
       if (ok) {
         setDescription('');
         setAmount(0);
         setNote('');
+        setHasInputVat(false);
+        setInputVatAmount(0);
+        setTaxInvoiceNo('');
+        setVendorName('');
+        setVendorTaxId('');
         setShowAdd(false);
       }
     } finally {
@@ -234,6 +258,12 @@ export const LedgerPage: React.FC = () => {
                   {entry.note && (
                     <div className="text-[11px] text-slate-400">{entry.note}</div>
                   )}
+                  {(entry.vat_amount ?? 0) > 0 && (
+                    <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-semibold">
+                      VAT ซื้อ ฿{formatThb(entry.vat_amount ?? 0)}
+                      {entry.tax_invoice_no ? ` · ${entry.tax_invoice_no}` : ''}
+                    </span>
+                  )}
                 </td>
                 <td
                   className={`p-3 text-right font-bold whitespace-nowrap ${
@@ -309,9 +339,13 @@ export const LedgerPage: React.FC = () => {
                     step="0.01"
                     required
                     value={amount || ''}
-                    onChange={(e) =>
-                      setAmount(Math.max(0, Number(e.target.value) || 0))
-                    }
+                    onChange={(e) => {
+                      const nextAmt = Math.max(0, Number(e.target.value) || 0);
+                      setAmount(nextAmt);
+                      if (hasInputVat) {
+                        setInputVatAmount(round2(nextAmt * 0.07));
+                      }
+                    }}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2"
                   />
                 </div>
@@ -355,6 +389,82 @@ export const LedgerPage: React.FC = () => {
                   onChange={(e) => setNote(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
+              </div>
+
+              <div className="p-3 rounded-lg bg-sky-50/70 border border-sky-200 space-y-2">
+                <label className="inline-flex items-center gap-2 font-semibold text-sky-900">
+                  <input
+                    type="checkbox"
+                    checked={hasInputVat}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setHasInputVat(checked);
+                      if (checked) {
+                        setInputVatAmount(round2(amount * 0.07));
+                      }
+                    }}
+                    className="rounded border-sky-300"
+                  />
+                  มีใบกำกับภาษีซื้อ (Input VAT 7% — สำหรับรายงาน ภ.พ.30)
+                </label>
+
+                {hasInputVat && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">
+                        ยอดภาษีซื้อ 7% (บาท)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={inputVatAmount || ''}
+                        onChange={(e) =>
+                          setInputVatAmount(
+                            Math.max(0, Number(e.target.value) || 0),
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">
+                        เลขที่ใบกำกับภาษีผู้ขาย
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="เช่น TIV-2027-001"
+                        value={taxInvoiceNo}
+                        onChange={(e) => setTaxInvoiceNo(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">
+                        ชื่อผู้ขาย / ร้านค้า
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="ชื่อบริษัทผู้ขาย"
+                        value={vendorName}
+                        onChange={(e) => setVendorName(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">
+                        Tax ID ผู้ขาย 13 หลัก
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="01055..."
+                        value={vendorTaxId}
+                        onChange={(e) => setVendorTaxId(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
