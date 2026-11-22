@@ -1,6 +1,10 @@
 import type {
   CancelPlan,
+  CreditNotePlan,
+  IssueCreditNoteInput,
   MarkPaidPlan,
+  RecordPaymentInput,
+  RecordPaymentPlan,
   StockAdjustmentPlan,
   SubmissionPlan,
 } from '../domain/documentLifecycle';
@@ -32,6 +36,14 @@ export interface StorageAdapter {
   deleteDraftDocument(docId: string): Promise<void>;
   submitDocument(docId: string): Promise<SubmissionPlan>;
   markDocumentPaid(docId: string, paidDate: string): Promise<MarkPaidPlan>;
+  recordPayment(
+    docId: string,
+    input: RecordPaymentInput,
+  ): Promise<RecordPaymentPlan>;
+  issueCreditNote(
+    originalDocId: string,
+    input: IssueCreditNoteInput,
+  ): Promise<CreditNotePlan>;
   cancelDocument(docId: string, cancelDate: string): Promise<CancelPlan>;
   addLedgerEntry(entry: LedgerEntry): Promise<LedgerEntry>;
   deleteLedgerEntry(entryId: string): Promise<void>;

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { PromptPayQrCard } from '../components/common/PromptPayQrCard';
 import {
   getActiveFirebaseConfig,
   type FirebaseWebConfig,
@@ -261,6 +262,79 @@ export const SettingsPage: React.FC = () => {
             onChange={(e) => setForm({ ...form, address: e.target.value })}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
+        </div>
+
+        {/* Bank & PromptPay Settings with Live QR Preview */}
+        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap gap-4 items-center justify-between">
+          <div className="flex-1 min-w-[260px] space-y-3">
+            <div className="font-bold text-brand-navy text-xs">
+              ข้อมูลบัญชีรับเงิน &amp; PromptPay QR (แสดงอัตโนมัติบนใบแจ้งหนี้ A4 PDF)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">
+                  ชื่อธนาคาร
+                </label>
+                <input
+                  type="text"
+                  placeholder="เช่น ธนาคารกสิกรไทย (KBank)"
+                  value={form.bankName ?? ''}
+                  onChange={(e) =>
+                    setForm({ ...form, bankName: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">
+                  เลขที่บัญชี
+                </label>
+                <input
+                  type="text"
+                  placeholder="เช่น 043-8-12345-6"
+                  value={form.bankAccountNo ?? ''}
+                  onChange={(e) =>
+                    setForm({ ...form, bankAccountNo: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">
+                  ชื่อบัญชี
+                </label>
+                <input
+                  type="text"
+                  placeholder="ชื่อบัญชีผู้รับเงิน"
+                  value={form.bankAccountName ?? ''}
+                  onChange={(e) =>
+                    setForm({ ...form, bankAccountName: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">
+                  PromptPay ID (มือถือ 10 หลัก / เลขภาษี 13 หลัก)
+                </label>
+                <input
+                  type="text"
+                  placeholder="เช่น 081-234-5678 หรือ 1409900123456"
+                  value={form.promptPayId ?? ''}
+                  onChange={(e) =>
+                    setForm({ ...form, promptPayId: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono"
+                />
+              </div>
+            </div>
+          </div>
+
+          {form.promptPayId?.trim() && (
+            <div className="shrink-0">
+              <PromptPayQrCard promptPayId={form.promptPayId} sizePx={104} />
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

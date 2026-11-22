@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { createCaseASeed, createCaseBSeed } from '../src/seed';
 import { calculateDashboardMetrics } from '../src/domain/calculations';
 import { computeAlerts } from '../src/domain/alerts';
+import {
+  planCreditNote,
+  planRecordPayment,
+} from '../src/domain/documentLifecycle';
 import type { BusinessDocument, LedgerEntry } from '../src/types/solonexos';
 
 describe('Case A: KKN Solo Studio (Service Mode) Reconciliation', () => {
@@ -286,5 +290,82 @@ describe('Sprint P0 Regression: Period Filter, Multi-Year VAT, Standalone CSV In
     const pastDue = computeAlerts([creditDoc], [], '2027-02-08', 'service');
     expect(pastDue.overdueInvoices).toHaveLength(1);
     expect(pastDue.overdueInvoices[0].days_past_due).toBe(8);
+  });
+
+  it('reconciles Partial deposits, Credit Notes, Overdue AR reduction & zero CN OpEx double-counting', () => {
+    const caseA = createCaseASeed();
+    const inv05 = caseA.documents.find((d) => d.doc_id === 'INV-A2701-05')!;
+    const payPlan = planRecordPayment(
+      inv05,
+      caseA.ledger,
+      caseA.ledger.map((e) => e.entry_id),
+      {
+        amountGross: 5000,
+        date: '2027-01-31',
+        method: 'PromptPay QR',
+        note: 'มัดจำบางส่วน',
+      },
+    );
+
+    const docsAfterPay = caseA.documents.map((d) =>
+      d.doc_id === 'INV-A2701-05' ? payPlan.updatedDoc : d,
+    );
+    const ledgerAfterPay = [
+      ...caseA.ledger.map(
+        (e) =>
+          payPlan.updatedLedgerEntries.find((u) => u.entry_id === e.entry_id) ??
+          e,
+      ),
+      ...payPlan.newLedgerEntries,
+    ];
+
+    const mPay = calculateDashboardMetrics(
+      docsAfterPay,
+      ledgerAfterPay,
+      caseA.settings.businessMode,
+      caseA.settings.demoAsOfDate,
+    );
+    expect(mPay.cashGrossReceived).toBe(90000);
+    expect(mPay.accountsReceivableGross).toBe(28500);
+    expect(mPay.recognizedRevenue).toBe(118500);
+
+    const aPay = computeAlerts(
+      docsAfterPay,
+      caseA.items,
+      caseA.settings.demoAsOfDate,
+      caseA.settings.businessMode,
+    );
+    expect(aPay.overdueInvoices.map((i) => i.doc_id)).toEqual([
+      'INV-A2701-02',
+      'INV-A2701-05',
+    ]);
+    expect(aPay.overdueTotalGross).toBe(16500);
+
+    // Issue 2,000 Credit Note against Paid INV-A2701-01
+    const inv01 = docsAfterPay.find((d) => d.doc_id === 'INV-A2701-01')!;
+    const cnPlan = planCreditNote(
+      inv01,
+      caseA.items,
+      docsAfterPay.map((d) => d.doc_id),
+      caseA.stockLedger.map((m) => m.move_id),
+      ledgerAfterPay.map((e) => e.entry_id),
+      {
+        date: '2027-01-31',
+        amountGross: 2000,
+        reason: 'ลดราคาพิเศษ',
+        restockItems: false,
+      },
+    );
+
+    const mCn = calculateDashboardMetrics(
+      [...docsAfterPay, cnPlan.creditNoteDoc],
+      [...ledgerAfterPay, cnPlan.ledgerEntry],
+      caseA.settings.businessMode,
+      caseA.settings.demoAsOfDate,
+    );
+    expect(mCn.creditNoteCount).toBe(1);
+    expect(mCn.creditNoteTotal).toBe(2000);
+    expect(mCn.recognizedRevenue).toBe(116500);
+    expect(mCn.totalOpex).toBe(24900);
   });
 });

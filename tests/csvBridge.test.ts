@@ -1,11 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import Papa from 'papaparse';
 import { describe, expect, it } from 'vitest';
 import {
+  DOCUMENTS_HEADERS,
+  STOCK_LEDGER_HEADERS,
   UTF8_BOM,
   exportCustomersCsv,
+  exportDocumentsCsv,
   exportItemsCsv,
   exportLedgerCsv,
+  exportStockLedgerCsv,
   parseCustomersCsv,
   parseItemsCsv,
   parseLedgerCsv,
@@ -105,5 +110,38 @@ describe('1-Click CSV Bridge (8/8/11 Strict Schema & UTF-8 BOM)', () => {
     } finally {
       (globalThis as unknown as { window?: unknown }).window = prevWindow;
     }
+  });
+
+  it('exports complete 5-table accountant CSVs (18-col documents.csv & 8-col stock_ledger.csv) with UTF-8 BOM', () => {
+    const caseB = createCaseBSeed();
+    const docsWithFormula = [
+      { ...caseB.documents[0], notes: '=SUM(A1:A5)' },
+      ...caseB.documents.slice(1),
+    ];
+
+    const docsCsv = exportDocumentsCsv(docsWithFormula);
+    const stockCsv = exportStockLedgerCsv(caseB.stockLedger);
+
+    expect(docsCsv.startsWith(UTF8_BOM)).toBe(true);
+    expect(stockCsv.startsWith(UTF8_BOM)).toBe(true);
+
+    const parsedDocs = Papa.parse<Record<string, string>>(
+      docsCsv.replace(/^\uFEFF/, '').trim(),
+      { header: true, skipEmptyLines: true },
+    );
+    expect(parsedDocs.errors).toHaveLength(0);
+    expect(parsedDocs.meta.fields).toEqual([...DOCUMENTS_HEADERS]);
+    expect(parsedDocs.meta.fields).toHaveLength(18);
+    expect(parsedDocs.data).toHaveLength(caseB.documents.length);
+    expect(parsedDocs.data[0].notes).toBe("'=SUM(A1:A5)");
+
+    const parsedStock = Papa.parse<Record<string, string>>(
+      stockCsv.replace(/^\uFEFF/, '').trim(),
+      { header: true, skipEmptyLines: true },
+    );
+    expect(parsedStock.errors).toHaveLength(0);
+    expect(parsedStock.meta.fields).toEqual([...STOCK_LEDGER_HEADERS]);
+    expect(parsedStock.meta.fields).toHaveLength(8);
+    expect(parsedStock.data).toHaveLength(caseB.stockLedger.length);
   });
 });

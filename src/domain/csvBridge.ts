@@ -1,5 +1,6 @@
 import Papa from 'papaparse';
 import type {
+  BusinessDocument,
   Customer,
   CustomerType,
   Item,
@@ -7,6 +8,7 @@ import type {
   LedgerEntry,
   LedgerStatus,
   LedgerType,
+  StockLedgerEntry,
 } from '../types/solonexos';
 import { assertSafeDocId } from './documentLifecycle';
 
@@ -45,6 +47,38 @@ export const LEDGER_HEADERS = [
   'amount',
   'wht_amount',
   'status',
+  'note',
+] as const;
+
+export const DOCUMENTS_HEADERS = [
+  'doc_id',
+  'doc_type',
+  'date',
+  'due_date',
+  'customer_id',
+  'customer_name',
+  'items_summary',
+  'gross_amount',
+  'wht_rate',
+  'wht_amount',
+  'net_receivable',
+  'paid_amount',
+  'gp_fee',
+  'shipping_cost',
+  'ad_spend',
+  'status',
+  'paid_date',
+  'notes',
+] as const;
+
+export const STOCK_LEDGER_HEADERS = [
+  'move_id',
+  'date',
+  'item_id',
+  'doc_ref',
+  'direction',
+  'qty_change',
+  'balance_after',
   'note',
 ] as const;
 
@@ -303,6 +337,55 @@ export function exportLedgerCsv(ledger: LedgerEntry[]): string {
       e.wht_amount.toFixed(2),
       e.status,
       e.note,
+    ]),
+  );
+}
+
+export function exportDocumentsCsv(documents: BusinessDocument[]): string {
+  return unparseWithBom(
+    DOCUMENTS_HEADERS,
+    documents.map((d) => {
+      const paidAmt =
+        d.paid_amount ?? (d.status === 'Paid' ? d.gross_amount : 0);
+      const summary = d.items
+        .map((l) => `${l.item_id}:${l.item_name} x${l.qty}`)
+        .join('; ');
+      return [
+        d.doc_id,
+        d.doc_type,
+        d.date,
+        d.due_date,
+        d.customer_id,
+        d.customer_name,
+        summary,
+        d.gross_amount.toFixed(2),
+        d.wht_rate.toFixed(4),
+        d.wht_amount.toFixed(2),
+        d.net_receivable.toFixed(2),
+        paidAmt.toFixed(2),
+        (d.gp_fee || 0).toFixed(2),
+        (d.shipping_cost || 0).toFixed(2),
+        (d.ad_spend || 0).toFixed(2),
+        d.status,
+        d.paid_date,
+        d.notes ?? '',
+      ];
+    }),
+  );
+}
+
+export function exportStockLedgerCsv(moves: StockLedgerEntry[]): string {
+  return unparseWithBom(
+    STOCK_LEDGER_HEADERS,
+    moves.map((m) => [
+      m.move_id,
+      m.date,
+      m.item_id,
+      m.doc_ref,
+      m.direction,
+      m.qty_change,
+      m.balance_after,
+      m.note,
     ]),
   );
 }

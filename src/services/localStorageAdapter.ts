@@ -1,13 +1,19 @@
 import {
   assertSafeDocId,
   mergeImportedItems,
+  planCreditNote,
   planDocumentCancellation,
   planDocumentSubmission,
   planMarkAsPaid,
+  planRecordPayment,
   planStockAdjustment,
   stripUndefined,
   type CancelPlan,
+  type CreditNotePlan,
+  type IssueCreditNoteInput,
   type MarkPaidPlan,
+  type RecordPaymentInput,
+  type RecordPaymentPlan,
   type StockAdjustmentPlan,
   type SubmissionPlan,
 } from '../domain/documentLifecycle';
@@ -224,6 +230,67 @@ export class LocalStorageAdapter implements StorageAdapter {
         d.doc_id === docId ? plan.updatedDoc : d,
       ),
       ledger: data.ledger.map((l) => updatedLedgerMap.get(l.entry_id) ?? l),
+    });
+    return plan;
+  }
+
+  async recordPayment(
+    docId: string,
+    input: RecordPaymentInput,
+  ): Promise<RecordPaymentPlan> {
+    const data = this.read();
+    const target = data.documents.find((d) => d.doc_id === docId);
+    if (!target) {
+      throw new Error(`ไม่พบเอกสาร ${docId}`);
+    }
+    const plan = planRecordPayment(
+      target,
+      data.ledger,
+      data.ledger.map((l) => l.entry_id),
+      input,
+    );
+    const updatedLedgerMap = new Map(
+      plan.updatedLedgerEntries.map((l) => [l.entry_id, l]),
+    );
+    this.write({
+      ...data,
+      documents: data.documents.map((d) =>
+        d.doc_id === docId ? plan.updatedDoc : d,
+      ),
+      ledger: [
+        ...data.ledger.map((l) => updatedLedgerMap.get(l.entry_id) ?? l),
+        ...plan.newLedgerEntries,
+      ],
+    });
+    return plan;
+  }
+
+  async issueCreditNote(
+    originalDocId: string,
+    input: IssueCreditNoteInput,
+  ): Promise<CreditNotePlan> {
+    const data = this.read();
+    const orig = data.documents.find((d) => d.doc_id === originalDocId);
+    if (!orig) {
+      throw new Error(`ไม่พบใบแจ้งหนี้อ้างอิง ${originalDocId}`);
+    }
+    const plan = planCreditNote(
+      orig,
+      data.items,
+      data.documents.map((d) => d.doc_id),
+      data.stockLedger.map((m) => m.move_id),
+      data.ledger.map((l) => l.entry_id),
+      input,
+    );
+    const restoredMap = new Map(
+      plan.restoredItems.map((it) => [it.item_id, it]),
+    );
+    this.write({
+      ...data,
+      items: data.items.map((it) => restoredMap.get(it.item_id) ?? it),
+      documents: [plan.creditNoteDoc, ...data.documents],
+      ledger: [plan.ledgerEntry, ...data.ledger],
+      stockLedger: [...data.stockLedger, ...plan.stockMoves],
     });
     return plan;
   }

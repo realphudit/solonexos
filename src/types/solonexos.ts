@@ -3,8 +3,8 @@
 export type BusinessMode = 'service' | 'retail';
 export type CustomerType = 'B2B' | 'SME' | 'Retail' | 'Platform';
 export type ItemType = 'Service' | 'Product';
-export type DocType = 'QT' | 'INV';
-export type DocStatus = 'Draft' | 'Submitted' | 'Paid' | 'Cancelled';
+export type DocType = 'QT' | 'INV' | 'CN';
+export type DocStatus = 'Draft' | 'Submitted' | 'Partial' | 'Paid' | 'Cancelled';
 export type LedgerType = 'INCOME' | 'EXPENSE';
 export type LedgerStatus = 'Paid' | 'Submitted';
 export type StockDirection = 'IN' | 'OUT';
@@ -34,8 +34,23 @@ export interface ShopSettings {
   defaultWhtRate: number;
   vatRegistered: boolean;
   updatedAt: string;
+  /** Bank & PromptPay receiving info displayed on formal A4 PDF invoices. */
+  bankName?: string;
+  bankAccountNo?: string;
+  bankAccountName?: string;
+  promptPayId?: string;
   /** Used in seeded training scenarios (e.g. 2027-01-31) for deterministic overdue evaluation. Undefined in live usage. */
   demoAsOfDate?: string;
+}
+
+export interface PaymentRecord {
+  payment_id: string;
+  date: string;
+  amount_gross: number;
+  wht_amount: number;
+  amount_net: number;
+  method: string;
+  note?: string;
 }
 
 export interface Customer {
@@ -90,6 +105,11 @@ export interface BusinessDocument {
   stock_deducted: boolean;
   notes?: string;
   source_qt_id?: string;
+  source_inv_id?: string;
+  payments?: PaymentRecord[];
+  paid_amount?: number;
+  paid_wht_amount?: number;
+  paid_net_amount?: number;
 }
 
 export interface LedgerEntry {
@@ -140,6 +160,8 @@ export interface DashboardMetrics {
   paidInvoiceCount: number;
   draftInvoiceCount: number;
   quotationCount: number;
+  creditNoteCount: number;
+  creditNoteTotal: number;
   // Service / Accrual metrics
   recognizedRevenue: number;
   whtTotalRecognized: number;

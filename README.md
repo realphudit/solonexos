@@ -29,17 +29,22 @@ Repository นี้รวมทั้ง **Pro Consulting Stack** และ **C
 
 ## โครงสร้างข้อมูล 6 Collections (ภายใต้ `users/{uid}/...`)
 
-1. `settings/profile` — ตั้งค่าร้านค้า, เลขผู้เสียภาษี 13 หลัก, โหมดธุรกิจ (`service` / `retail`), อัตรา WHT เริ่มต้น
+1. `settings/profile` — ตั้งค่าร้านค้า, เลขผู้เสียภาษี 13 หลัก, โหมดธุรกิจ (`service` / `retail`), อัตรา WHT เริ่มต้น, บัญชีธนาคาร และ **PromptPay ID** (สร้าง EMVCo QR บน A4 PDF แบบ Offline 100%)
 2. `customers/{customerId}` — ลูกค้าและช่องทางขาย (`B2B`, `SME`, `Retail`, `Platform`)
 3. `items/{itemId}` — แพ็กเกจบริการ (`Service`) หรือสินค้าคุมสต็อก (`Product` พร้อม `current_stock` และ `reorder_point`)
-4. `documents/{docId}` — เอกสารซื้อขาย `QT` / `INV` คุมสถานะ `Draft → Submitted → Paid / Cancelled` และ **1-Click QT → INV**
-5. `ledger/{entryId}` — สมุดบัญชีรายรับ-รายจ่าย (`INCOME` / `EXPENSE`) พร้อมยอดภาษีถูกหัก ณ ที่จ่าย (`wht_amount`)
+4. `documents/{docId}` — เอกสารซื้อขาย `QT` / `INV` / **`CN` (ใบลดหนี้)** คุมสถานะ `Draft → Submitted → Partial (มัดจำ/งวด) → Paid / Cancelled` พร้อม **1-Click QT → INV**, **Credit Note คืนสต็อก** และ **PromptPay QR + ประวัติรับชำระบนใบ A4**
+5. `ledger/{entryId}` — สมุดบัญชีรายรับ-รายจ่าย (`INCOME` / `EXPENSE`) พร้อมยอดภาษีถูกหัก ณ ที่จ่าย (`wht_amount`) และบันทึกงวดรับชำระ / ใบลดหนี้อัตโนมัติ
 6. `stock_ledger/{moveId}` — บัญชีเคลื่อนไหวสต็อกแบบ Append-only (`IN` / `OUT`) เพื่อ Audit Trail
 
-### มาตรฐาน 1-Click CSV Bridge (8 / 8 / 11 คอลัมน์ · UTF-8 with BOM)
-- `customers.csv` (8 คอลัมน์): `customer_id, name, customer_type, phone, email, province, tax_id, notes`
-- `items.csv` (8 คอลัมน์): `item_id, name, item_type, unit, selling_price, cost_price, opening_stock, reorder_point`
-- `ledger.csv` (11 คอลัมน์): `entry_id, date, type, category, doc_ref, customer_id, description, amount, wht_amount, status, note`
+### มาตรฐาน 1-Click CSV Bridge (ครบ 5 ตาราง · UTF-8 with BOM) & ERPNext v15 Migration Bundle
+- **Import / Export หลัก (8 / 8 / 11 คอลัมน์):**
+  - `customers.csv` (8 คอลัมน์): `customer_id, name, customer_type, phone, email, province, tax_id, notes`
+  - `items.csv` (8 คอลัมน์): `item_id, name, item_type, unit, selling_price, cost_price, opening_stock, reorder_point`
+  - `ledger.csv` (11 คอลัมน์): `entry_id, date, type, category, doc_ref, customer_id, description, amount, wht_amount, status, note`
+- **Export สำหรับนักบัญชีเพิ่มเติม (2 ตาราง):**
+  - `documents.csv` (18 คอลัมน์): ครบทั้ง `QT`, `INV`, `CN`, ยอด `paid_amount`, GP/Shipping/Ads และสถานะเอกสาร
+  - `stock_ledger.csv` (8 คอลัมน์): บัญชีคุมสต็อกเข้า-ออกทั้งหมดสำหรับตรวจ Audit Trail
+- **ERPNext v15 Migration Bundle (1-Click `.zip`):** ส่งออกชุดไฟล์ `00_IMPORT_GUIDE.txt` ถึง `08_journal_entry_opex.csv` รองรับทั้ง **Cutover Opening Balances** (`01_uom`, `02_customer`, `03_contact`, `04_item`, `05_stock_reconciliation`, `06_sales_invoice` ยอดค้าง) และ **Full Historical Replay** (เพิ่ม `07_payment_entry` พร้อมหัก WHT และ `08_journal_entry_opex` ลงบัญชีคู่สมดุล)
 
 ---
 

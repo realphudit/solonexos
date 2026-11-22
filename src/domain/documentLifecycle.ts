@@ -3,10 +3,13 @@ import type {
   DocumentLineItem,
   Item,
   LedgerEntry,
+  PaymentRecord,
   StockDirection,
   StockLedgerEntry,
 } from '../types/solonexos';
-import { round2 } from './calculations';
+import { getDocumentPaymentProgress, round2 } from './calculations';
+
+export { getDocumentPaymentProgress };
 
 /**
  * Validates that a Firestore document ID contains no path separators or traversal segments.
@@ -302,7 +305,291 @@ export function planMarkAsPaid(
       note: `รับชำระแล้ว ${paidDate}`,
     }));
 
-  return { updatedDoc, updatedLedgerEntries };
+  return {
+    updatedDoc,
+    updatedLedgerEntries,
+  };
+}
+
+export interface RecordPaymentInput {
+  amountGross: number;
+  date: string;
+  method: string;
+  note?: string;
+}
+
+export interface RecordPaymentPlan {
+  updatedDoc: BusinessDocument;
+  updatedLedgerEntries: LedgerEntry[];
+  newLedgerEntries: LedgerEntry[];
+}
+
+export function planRecordPayment(
+  doc: BusinessDocument,
+  existingLedger: LedgerEntry[],
+  existingLedgerIds: string[],
+  input: RecordPaymentInput,
+): RecordPaymentPlan {
+  if (doc.doc_type !== 'INV') {
+    throw new Error('สามารถบันทึกรับชำระได้เฉพาะใบแจ้งหนี้/ออเดอร์ (INV) เท่านั้น');
+  }
+  if (doc.status !== 'Submitted' && doc.status !== 'Partial') {
+    throw new Error(
+      `เอกสาร ${doc.doc_id} อยู่ในสถานะ ${doc.status} ไม่สามารถรับชำระเพิ่มได้`,
+    );
+  }
+
+  const progress = getDocumentPaymentProgress(doc);
+  const reqGross = round2(Number(input.amountGross) || 0);
+  if (reqGross <= 0) {
+    throw new Error('ยอดรับชำระต้องมากกว่า 0 บาท');
+  }
+  if (reqGross > progress.remainingGross + 0.01) {
+    throw new Error(
+      `ยอดรับชำระ (฿${reqGross.toFixed(2)}) เกินยอดค้างชำระคงเหลือ (฿${progress.remainingGross.toFixed(2)})`,
+    );
+  }
+
+  const appliedGross = Math.min(reqGross, progress.remainingGross);
+  const remainingAfter = round2(Math.max(0, progress.remainingGross - appliedGross));
+  const isFinal = remainingAfter <= 0.01;
+
+  const instWht = isFinal
+    ? round2(doc.wht_amount - progress.paidWht)
+    : round2(appliedGross * (doc.wht_rate || 0));
+  const instNet = round2(appliedGross - instWht);
+
+  const newPaidGross = isFinal
+    ? doc.gross_amount
+    : round2(progress.paidGross + appliedGross);
+  const newPaidWht = isFinal
+    ? doc.wht_amount
+    : round2(progress.paidWht + instWht);
+  const newPaidNet = isFinal
+    ? doc.net_receivable
+    : round2(progress.paidNet + instNet);
+
+  const prevPayments = doc.payments ?? [];
+  const paymentRecord: PaymentRecord = stripUndefined({
+    payment_id: `PAY-${doc.doc_id}-${prevPayments.length + 1}`,
+    date: input.date,
+    amount_gross: appliedGross,
+    wht_amount: instWht,
+    amount_net: instNet,
+    method: input.method.trim() || 'โอนบัญชี/PromptPay',
+    note: input.note?.trim() || undefined,
+  });
+
+  const updatedDoc: BusinessDocument = stripUndefined({
+    ...doc,
+    status: isFinal ? 'Paid' : 'Partial',
+    paid_date: isFinal ? input.date : '',
+    payments: [...prevPayments, paymentRecord],
+    paid_amount: newPaidGross,
+    paid_wht_amount: newPaidWht,
+    paid_net_amount: newPaidNet,
+  });
+
+  const openLedgerEntry = existingLedger.find(
+    (entry) =>
+      entry.type === 'INCOME' &&
+      entry.doc_ref === doc.doc_id &&
+      entry.status === 'Submitted',
+  );
+
+  const updatedLedgerEntries: LedgerEntry[] = [];
+  const newLedgerEntries: LedgerEntry[] = [];
+
+  if (!openLedgerEntry) {
+    const newId = generateNextId('LED-PAY-', existingLedgerIds);
+    newLedgerEntries.push({
+      entry_id: newId,
+      date: input.date,
+      type: 'INCOME',
+      category: doc.stock_deducted ? 'รายได้จากการขายสินค้า' : 'รายได้ค่าบริการ',
+      doc_ref: doc.doc_id,
+      customer_id: doc.customer_id,
+      description: `รับชำระ (${doc.doc_id}) - ${doc.customer_name}`,
+      amount: appliedGross,
+      wht_amount: instWht,
+      status: 'Paid',
+      note: `${paymentRecord.method}${paymentRecord.note ? ` · ${paymentRecord.note}` : ''}`,
+    });
+  } else if (isFinal) {
+    updatedLedgerEntries.push({
+      ...openLedgerEntry,
+      status: 'Paid',
+      note: `รับชำระครบแล้ว ${input.date} (${paymentRecord.method})`,
+    });
+  } else {
+    updatedLedgerEntries.push({
+      ...openLedgerEntry,
+      amount: remainingAfter,
+      wht_amount: round2(Math.max(0, doc.wht_amount - newPaidWht)),
+      status: 'Submitted',
+      note: `มัดจำ/ชำระแล้ว ฿${newPaidGross.toLocaleString()} (คงเหลือ ฿${remainingAfter.toLocaleString()})`,
+    });
+    const newId = generateNextId('LED-PAY-', existingLedgerIds);
+    newLedgerEntries.push({
+      entry_id: newId,
+      date: input.date,
+      type: 'INCOME',
+      category: openLedgerEntry.category,
+      doc_ref: doc.doc_id,
+      customer_id: doc.customer_id,
+      description: `รับชำระงวดที่ ${prevPayments.length + 1} (${doc.doc_id}) - ${doc.customer_name}`,
+      amount: appliedGross,
+      wht_amount: instWht,
+      status: 'Paid',
+      note: `รับเงิน ${input.date} (${paymentRecord.method})${paymentRecord.note ? ` · ${paymentRecord.note}` : ''}`,
+    });
+  }
+
+  return { updatedDoc, updatedLedgerEntries, newLedgerEntries };
+}
+
+export interface IssueCreditNoteInput {
+  date: string;
+  amountGross: number;
+  reason: string;
+  restockItems: boolean;
+}
+
+export interface CreditNotePlan {
+  creditNoteDoc: BusinessDocument;
+  restoredItems: Item[];
+  stockMoves: StockLedgerEntry[];
+  ledgerEntry: LedgerEntry;
+}
+
+export function planCreditNote(
+  originalInv: BusinessDocument,
+  items: Item[],
+  existingDocIds: string[],
+  existingMoveIds: string[],
+  existingLedgerIds: string[],
+  input: IssueCreditNoteInput,
+): CreditNotePlan {
+  if (originalInv.doc_type !== 'INV') {
+    throw new Error('สามารถออกใบลดหนี้ (CN) อ้างอิงได้เฉพาะใบแจ้งหนี้/ออเดอร์ (INV) เท่านั้น');
+  }
+  if (
+    originalInv.status !== 'Submitted' &&
+    originalInv.status !== 'Partial' &&
+    originalInv.status !== 'Paid'
+  ) {
+    throw new Error(
+      `ไม่สามารถออกใบลดหนี้ให้เอกสารสถานะ ${originalInv.status} ได้`,
+    );
+  }
+
+  const amountGross = round2(Number(input.amountGross) || 0);
+  if (amountGross <= 0 || amountGross > originalInv.gross_amount + 0.01) {
+    throw new Error(
+      `ยอดใบลดหนี้ต้องอยู่ระหว่าง 0.01 ถึง ฿${originalInv.gross_amount.toFixed(2)}`,
+    );
+  }
+
+  const appliedGross = Math.min(amountGross, originalInv.gross_amount);
+  const whtAmount = round2(appliedGross * (originalInv.wht_rate || 0));
+  const netReceivable = round2(appliedGross - whtAmount);
+  const cnId = generateNextId('CN-', existingDocIds);
+
+  const shouldRestock = Boolean(input.restockItems && originalInv.stock_deducted);
+  const restoredItems: Item[] = [];
+  const stockMoves: StockLedgerEntry[] = [];
+  const tempMoveIds = [...existingMoveIds];
+
+  if (shouldRestock) {
+    const itemMap = new Map(items.map((it) => [it.item_id, { ...it }]));
+    const qtyToRestore = new Map<string, number>();
+    for (const line of originalInv.items) {
+      const master = itemMap.get(line.item_id);
+      if (master && master.item_type === 'Product') {
+        qtyToRestore.set(
+          line.item_id,
+          (qtyToRestore.get(line.item_id) ?? 0) + line.qty,
+        );
+      }
+    }
+    for (const [itemId, qty] of qtyToRestore.entries()) {
+      const master = itemMap.get(itemId);
+      if (!master) continue;
+      const nextBal = master.current_stock + qty;
+      restoredItems.push({ ...master, current_stock: nextBal });
+      const moveId = generateNextId('STK-CN-', tempMoveIds);
+      tempMoveIds.push(moveId);
+      stockMoves.push({
+        move_id: moveId,
+        date: input.date,
+        item_id: itemId,
+        doc_ref: cnId,
+        direction: 'IN',
+        qty_change: qty,
+        balance_after: nextBal,
+        note: `รับคืนสินค้าตามใบลดหนี้ ${cnId} (อ้างอิง ${originalInv.doc_id})`,
+      });
+    }
+  }
+
+  const isFullCredit = Math.abs(appliedGross - originalInv.gross_amount) < 0.01;
+  const cnItems: DocumentLineItem[] =
+    isFullCredit && shouldRestock
+      ? originalInv.items.map((l) => ({ ...l }))
+      : [
+          {
+            item_id: originalInv.items[0]?.item_id ?? 'CN-ADJ',
+            item_name: `ใบลดหนี้อ้างอิง ${originalInv.doc_id}: ${input.reason.trim() || 'ส่วนลด/คืนสินค้า'}`,
+            qty: 1,
+            unit_price: appliedGross,
+            cost_price: 0,
+            line_total: appliedGross,
+          },
+        ];
+
+  const creditNoteDoc: BusinessDocument = stripUndefined({
+    doc_id: cnId,
+    doc_type: 'CN',
+    date: input.date,
+    due_date: input.date,
+    customer_id: originalInv.customer_id,
+    customer_name: originalInv.customer_name,
+    items: cnItems,
+    gross_amount: appliedGross,
+    wht_rate: originalInv.wht_rate,
+    wht_amount: whtAmount,
+    net_receivable: netReceivable,
+    gp_fee: 0,
+    shipping_cost: 0,
+    ad_spend: 0,
+    status: 'Submitted',
+    paid_date: input.date,
+    stock_deducted: false,
+    source_inv_id: originalInv.doc_id,
+    notes: input.reason.trim() || `ลดหนี้จาก ${originalInv.doc_id}`,
+  });
+
+  const ledgerId = generateNextId('LED-CN-', existingLedgerIds);
+  const ledgerEntry: LedgerEntry = {
+    entry_id: ledgerId,
+    date: input.date,
+    type: 'EXPENSE',
+    category: 'ใบลดหนี้/รับคืนสินค้า (Credit Note)',
+    doc_ref: cnId,
+    customer_id: originalInv.customer_id,
+    description: `ใบลดหนี้ ${cnId} อ้างอิง ${originalInv.doc_id}: ${input.reason.trim() || 'ปรับลดยอด'}`,
+    amount: appliedGross,
+    wht_amount: whtAmount,
+    status: 'Paid',
+    note: `อ้างอิง ${originalInv.doc_id}${shouldRestock ? ' · คืนสต็อกแล้ว' : ''}`,
+  };
+
+  return {
+    creditNoteDoc,
+    restoredItems,
+    stockMoves,
+    ledgerEntry,
+  };
 }
 
 export interface CancelPlan {

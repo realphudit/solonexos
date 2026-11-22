@@ -44,7 +44,9 @@ export const LedgerPage: React.FC = () => {
       .filter(
         (d) =>
           d.doc_type === 'INV' &&
-          (d.status === 'Submitted' || d.status === 'Paid'),
+          (d.status === 'Submitted' ||
+            d.status === 'Partial' ||
+            d.status === 'Paid'),
       )
       .map((d) => d.doc_id),
   );
@@ -55,7 +57,10 @@ export const LedgerPage: React.FC = () => {
   );
 
   const filtered = sortedLedger.filter((e) => {
-    if (isSyntheticSummaryExpense(e, recognizedDocIds)) return false;
+    const isCreditNote = e.doc_ref.startsWith('CN-');
+    if (!isCreditNote && isSyntheticSummaryExpense(e, recognizedDocIds)) {
+      return false;
+    }
     return filterType === 'ALL' || e.type === filterType;
   });
 
@@ -200,15 +205,21 @@ export const LedgerPage: React.FC = () => {
                 </td>
                 <td className="p-3 whitespace-nowrap">{formatThaiDate(entry.date)}</td>
                 <td className="p-3 text-center">
-                  <span
-                    className={`px-2 py-0.5 rounded-full font-bold text-[11px] ${
-                      entry.type === 'INCOME'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-rose-100 text-rose-800'
-                    }`}
-                  >
-                    {entry.type}
-                  </span>
+                  {entry.doc_ref.startsWith('CN-') ? (
+                    <span className="px-2 py-0.5 rounded-full font-bold text-[11px] bg-purple-100 text-purple-800">
+                      ใบลดหนี้ CN
+                    </span>
+                  ) : (
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-bold text-[11px] ${
+                        entry.type === 'INCOME'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-rose-100 text-rose-800'
+                      }`}
+                    >
+                      {entry.type}
+                    </span>
+                  )}
                 </td>
                 <td className="p-3">
                   <div className="font-semibold text-slate-800">{entry.category}</div>
@@ -238,7 +249,7 @@ export const LedgerPage: React.FC = () => {
                   <StatusBadge status={entry.status} />
                 </td>
                 <td className="p-3 text-right">
-                  {entry.type === 'EXPENSE' ? (
+                  {entry.type === 'EXPENSE' && !entry.doc_ref.startsWith('CN-') ? (
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(entry)}

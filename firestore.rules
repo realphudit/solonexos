@@ -65,7 +65,7 @@ service cloud.firestore {
     function isValidDocument(data, docId) {
       return isNonEmptyString(data.doc_id)
         && data.doc_id == docId
-        && (data.doc_type in ['QT', 'INV'])
+        && (data.doc_type in ['QT', 'INV', 'CN'])
         && isNonEmptyString(data.date)
         && isNonEmptyString(data.customer_id)
         && isNonEmptyString(data.customer_name)
@@ -75,7 +75,7 @@ service cloud.firestore {
         && data.wht_rate <= 1
         && isNonNegativeNumber(data.wht_amount)
         && isNonNegativeNumber(data.net_receivable)
-        && (data.status in ['Draft', 'Submitted', 'Paid', 'Cancelled'])
+        && (data.status in ['Draft', 'Submitted', 'Partial', 'Paid', 'Cancelled'])
         && (!('stock_deducted' in data) || data.stock_deducted is bool);
     }
 

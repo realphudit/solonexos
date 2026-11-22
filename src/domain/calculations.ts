@@ -13,12 +13,58 @@ export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+export interface PaymentProgress {
+  paidGross: number;
+  paidWht: number;
+  paidNet: number;
+  remainingGross: number;
+  remainingWht: number;
+  remainingNet: number;
+}
+
+export function getDocumentPaymentProgress(
+  doc: BusinessDocument,
+): PaymentProgress {
+  if (doc.status === 'Cancelled' || doc.doc_type !== 'INV') {
+    return {
+      paidGross: 0,
+      paidWht: 0,
+      paidNet: 0,
+      remainingGross: 0,
+      remainingWht: 0,
+      remainingNet: 0,
+    };
+  }
+  if (doc.status === 'Paid' && doc.paid_amount === undefined) {
+    return {
+      paidGross: doc.gross_amount,
+      paidWht: doc.wht_amount,
+      paidNet: doc.net_receivable,
+      remainingGross: 0,
+      remainingWht: 0,
+      remainingNet: 0,
+    };
+  }
+  const paidGross = round2(Math.min(doc.gross_amount, doc.paid_amount ?? 0));
+  const paidWht = round2(Math.min(doc.wht_amount, doc.paid_wht_amount ?? 0));
+  const paidNet = round2(Math.min(doc.net_receivable, doc.paid_net_amount ?? 0));
+  return {
+    paidGross,
+    paidWht,
+    paidNet,
+    remainingGross: round2(Math.max(0, doc.gross_amount - paidGross)),
+    remainingWht: round2(Math.max(0, doc.wht_amount - paidWht)),
+    remainingNet: round2(Math.max(0, doc.net_receivable - paidNet)),
+  };
+}
+
 const ORDER_DEDUCTION_CATEGORIES = [
   'ค่าธรรมเนียมแพลตฟอร์ม',
   'ค่าธรรมเนียม/ขนส่ง/แอดออเดอร์',
   'ค่าจัดส่งสินค้า',
   'ค่าโฆษณารายออเดอร์',
   'ต้นทุนสินค้าที่ขาย',
+  'ใบลดหนี้/รับคืนสินค้า',
 ];
 
 export function isSyntheticSummaryExpense(
@@ -29,7 +75,8 @@ export function isSyntheticSummaryExpense(
   if (
     entry.doc_ref.startsWith('DED-') ||
     entry.doc_ref.startsWith('COGS-') ||
-    entry.doc_ref.startsWith('SUM-')
+    entry.doc_ref.startsWith('SUM-') ||
+    entry.doc_ref.startsWith('CN-')
   ) {
     return true;
   }
@@ -124,13 +171,18 @@ export function calculateDashboardMetrics(
 
   const invoices = periodDocs.filter((d) => d.doc_type === 'INV');
   const quotations = periodDocs.filter((d) => d.doc_type === 'QT');
+  const creditNotes = periodDocs.filter(
+    (d) => d.doc_type === 'CN' && d.status !== 'Draft' && d.status !== 'Cancelled',
+  );
   const draftInvoices = invoices.filter((d) => d.status === 'Draft');
   const recognizedInvoices = invoices.filter(
-    (d) => d.status === 'Submitted' || d.status === 'Paid',
+    (d) =>
+      d.status === 'Submitted' ||
+      d.status === 'Partial' ||
+      d.status === 'Paid',
   );
   const recognizedDocIds = new Set(recognizedInvoices.map((d) => d.doc_id));
   const paidInvoices = recognizedInvoices.filter((d) => d.status === 'Paid');
-  const arInvoices = recognizedInvoices.filter((d) => d.status === 'Submitted');
 
   // Include standalone INCOME entries (e.g. imported directly from CSV Bridge without documents)
   const standaloneIncome = periodLedger.filter(
@@ -141,41 +193,96 @@ export function calculateDashboardMetrics(
   const paidStandalone = standaloneIncome.filter((e) => e.status === 'Paid');
   const arStandalone = standaloneIncome.filter((e) => e.status === 'Submitted');
 
+  // Credit Note totals in period
+  const creditNoteTotal = round2(
+    creditNotes.reduce((sum, cn) => sum + cn.gross_amount, 0),
+  );
+  const cnWhtTotal = round2(
+    creditNotes.reduce((sum, cn) => sum + cn.wht_amount, 0),
+  );
+  const cnNetTotal = round2(
+    creditNotes.reduce((sum, cn) => sum + cn.net_receivable, 0),
+  );
+
+  // Split each CN adjustment against unpaid AR on its source invoice first, then cash
+  const docById = new Map(periodDocs.map((d) => [d.doc_id, d]));
+  let cnReduceArGross = 0;
+  let cnReduceArNet = 0;
+  let cnReduceCashGross = 0;
+  let cnReduceCashWht = 0;
+  let cnReduceCashNet = 0;
+
+  for (const cn of creditNotes) {
+    const src = cn.source_inv_id ? docById.get(cn.source_inv_id) : undefined;
+    if (src && (src.status === 'Submitted' || src.status === 'Partial')) {
+      const rem = getDocumentPaymentProgress(src);
+      const arCutGross = Math.min(cn.gross_amount, rem.remainingGross);
+      const arCutNet = Math.min(cn.net_receivable, rem.remainingNet);
+      cnReduceArGross += arCutGross;
+      cnReduceArNet += arCutNet;
+      cnReduceCashGross += cn.gross_amount - arCutGross;
+      cnReduceCashNet += cn.net_receivable - arCutNet;
+      cnReduceCashWht +=
+        (cn.gross_amount - arCutGross) * (cn.wht_rate || 0);
+    } else {
+      cnReduceCashGross += cn.gross_amount;
+      cnReduceCashWht += cn.wht_amount;
+      cnReduceCashNet += cn.net_receivable;
+    }
+  }
+
   const recognizedRevenue = round2(
     recognizedInvoices.reduce((sum, d) => sum + d.gross_amount, 0) +
-      standaloneIncome.reduce((sum, e) => sum + e.amount, 0),
+      standaloneIncome.reduce((sum, e) => sum + e.amount, 0) -
+      creditNoteTotal,
   );
   const whtTotalRecognized = round2(
     recognizedInvoices.reduce((sum, d) => sum + d.wht_amount, 0) +
-      standaloneIncome.reduce((sum, e) => sum + (e.wht_amount || 0), 0),
+      standaloneIncome.reduce((sum, e) => sum + (e.wht_amount || 0), 0) -
+      cnWhtTotal,
+  );
+
+  const invProgressList = recognizedInvoices.map((d) =>
+    getDocumentPaymentProgress(d),
   );
 
   const cashGrossReceived = round2(
-    paidInvoices.reduce((sum, d) => sum + d.gross_amount, 0) +
-      paidStandalone.reduce((sum, e) => sum + e.amount, 0),
+    invProgressList.reduce((sum, p) => sum + p.paidGross, 0) +
+      paidStandalone.reduce((sum, e) => sum + e.amount, 0) -
+      cnReduceCashGross,
   );
   const cashWhtDeducted = round2(
-    paidInvoices.reduce((sum, d) => sum + d.wht_amount, 0) +
-      paidStandalone.reduce((sum, e) => sum + (e.wht_amount || 0), 0),
+    invProgressList.reduce((sum, p) => sum + p.paidWht, 0) +
+      paidStandalone.reduce((sum, e) => sum + (e.wht_amount || 0), 0) -
+      cnReduceCashWht,
   );
   const cashNetReceived = round2(
-    paidInvoices.reduce((sum, d) => sum + d.net_receivable, 0) +
+    invProgressList.reduce((sum, p) => sum + p.paidNet, 0) +
       paidStandalone.reduce(
         (sum, e) => sum + (e.amount - (e.wht_amount || 0)),
         0,
-      ),
+      ) -
+      cnReduceCashNet,
   );
 
   const accountsReceivableGross = round2(
-    arInvoices.reduce((sum, d) => sum + d.gross_amount, 0) +
-      arStandalone.reduce((sum, e) => sum + e.amount, 0),
+    Math.max(
+      0,
+      invProgressList.reduce((sum, p) => sum + p.remainingGross, 0) +
+        arStandalone.reduce((sum, e) => sum + e.amount, 0) -
+        cnReduceArGross,
+    ),
   );
   const accountsReceivableNet = round2(
-    arInvoices.reduce((sum, d) => sum + d.net_receivable, 0) +
-      arStandalone.reduce(
-        (sum, e) => sum + (e.amount - (e.wht_amount || 0)),
-        0,
-      ),
+    Math.max(
+      0,
+      invProgressList.reduce((sum, p) => sum + p.remainingNet, 0) +
+        arStandalone.reduce(
+          (sum, e) => sum + (e.amount - (e.wht_amount || 0)),
+          0,
+        ) -
+        cnReduceArNet,
+    ),
   );
 
   const gpFeeTotal = round2(
@@ -190,9 +297,15 @@ export function calculateDashboardMetrics(
   const netRevenue = round2(
     recognizedRevenue - gpFeeTotal - shippingTotal - adSpendOrders,
   );
-  const cogsTotal = round2(
-    recognizedInvoices.reduce((sum, d) => sum + getDocumentCogs(d), 0),
+  const invCogs = recognizedInvoices.reduce(
+    (sum, d) => sum + getDocumentCogs(d),
+    0,
   );
+  const cnRestoredCogs = creditNotes.reduce(
+    (sum, cn) => sum + getDocumentCogs(cn),
+    0,
+  );
+  const cogsTotal = round2(Math.max(0, invCogs - cnRestoredCogs));
   const grossProfit = round2(netRevenue - cogsTotal);
 
   const operatingExpenses = periodLedger.filter(
@@ -208,11 +321,19 @@ export function calculateDashboardMetrics(
   const netProfitRetail = round2(grossProfit - totalOpex);
   const cashSurplusAfterOpex = round2(cashNetReceived - totalOpex);
 
-  // Calendar-year VAT 1.8M threshold calculation (never averages multiple years together)
+  // Void unused local variable check cleanly
+  void cnNetTotal;
+
+  // Calendar-year VAT 1.8M threshold calculation
   const allRecognizedInvoices = documents.filter(
     (d) =>
       d.doc_type === 'INV' &&
-      (d.status === 'Submitted' || d.status === 'Paid'),
+      (d.status === 'Submitted' ||
+        d.status === 'Partial' ||
+        d.status === 'Paid'),
+  );
+  const allCreditNotes = documents.filter(
+    (d) => d.doc_type === 'CN' && d.status !== 'Draft' && d.status !== 'Cancelled',
   );
   const allRecognizedDocIds = new Set(
     allRecognizedInvoices.map((d) => d.doc_id),
@@ -243,6 +364,9 @@ export function calculateDashboardMetrics(
   const yearInvoices = allRecognizedInvoices.filter((d) =>
     d.date.startsWith(targetYear),
   );
+  const yearCreditNotes = allCreditNotes.filter((d) =>
+    d.date.startsWith(targetYear),
+  );
   const yearStandaloneIncome = allStandaloneIncome.filter((e) =>
     e.date.startsWith(targetYear),
   );
@@ -252,7 +376,8 @@ export function calculateDashboardMetrics(
 
   const yearRevenueActual = round2(
     yearInvoices.reduce((sum, d) => sum + d.gross_amount, 0) +
-      yearStandaloneIncome.reduce((sum, e) => sum + e.amount, 0),
+      yearStandaloneIncome.reduce((sum, e) => sum + e.amount, 0) -
+      yearCreditNotes.reduce((sum, cn) => sum + cn.gross_amount, 0),
   );
   const yearRevFactor = getCalendarYearSpanFactor([
     ...yearInvoices.map((d) => d.date),
@@ -278,7 +403,11 @@ export function calculateDashboardMetrics(
     yearInvoices.reduce((sum, d) => sum + (d.ad_spend || 0), 0),
   );
   const yearCogs = round2(
-    yearInvoices.reduce((sum, d) => sum + getDocumentCogs(d), 0),
+    Math.max(
+      0,
+      yearInvoices.reduce((sum, d) => sum + getDocumentCogs(d), 0) -
+        yearCreditNotes.reduce((sum, cn) => sum + getDocumentCogs(cn), 0),
+    ),
   );
   const annualProjectedNetProfit =
     mode === 'retail'
@@ -303,11 +432,19 @@ export function calculateDashboardMetrics(
     const key = doc.customer_name || doc.customer_id;
     revMap.set(key, round2((revMap.get(key) ?? 0) + doc.gross_amount));
   }
+  for (const cn of creditNotes) {
+    const key = cn.customer_name || cn.customer_id;
+    revMap.set(
+      key,
+      round2(Math.max(0, (revMap.get(key) ?? 0) - cn.gross_amount)),
+    );
+  }
   for (const inc of standaloneIncome) {
     const key = inc.customer_id || inc.category || 'รายรับนำเข้า CSV';
     revMap.set(key, round2((revMap.get(key) ?? 0) + inc.amount));
   }
   const revenueByChannel: BreakdownBucket[] = Array.from(revMap.entries())
+    .filter(([, amount]) => amount > 0)
     .map(([label, amount]) => ({ label, amount }))
     .sort((a, b) => b.amount - a.amount);
 
@@ -327,6 +464,8 @@ export function calculateDashboardMetrics(
     paidInvoiceCount: paidInvoices.length + paidStandalone.length,
     draftInvoiceCount: draftInvoices.length,
     quotationCount: quotations.length,
+    creditNoteCount: creditNotes.length,
+    creditNoteTotal,
     recognizedRevenue,
     whtTotalRecognized,
     cashGrossReceived,

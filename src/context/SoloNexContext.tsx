@@ -24,6 +24,8 @@ import {
 import {
   convertQuotationToInvoice,
   generateNextId,
+  type IssueCreditNoteInput,
+  type RecordPaymentInput,
 } from '../domain/documentLifecycle';
 import { createCaseASeed, getSeedDataset } from '../seed';
 import {
@@ -114,6 +116,14 @@ interface SoloNexContextValue {
   deleteDraftDocument: (docId: string) => Promise<boolean>;
   submitDocument: (docId: string) => Promise<boolean>;
   markDocumentPaid: (docId: string, paidDate?: string) => Promise<boolean>;
+  recordPayment: (
+    docId: string,
+    input: RecordPaymentInput,
+  ) => Promise<boolean>;
+  issueCreditNote: (
+    originalDocId: string,
+    input: IssueCreditNoteInput,
+  ) => Promise<boolean>;
   cancelDocument: (docId: string) => Promise<boolean>;
   convertQtToInv: (qtDoc: BusinessDocument) => Promise<BusinessDocument | null>;
   addLedgerEntry: (entry: LedgerEntry) => Promise<boolean>;
@@ -682,6 +692,58 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     [runMutation],
   );
 
+  const recordPayment = useCallback(
+    async (docId: string, input: RecordPaymentInput): Promise<boolean> => {
+      const plan = await runMutation(
+        (adapter) => adapter.recordPayment(docId, input),
+        (p, prev) => {
+          const ledgerUpdates = new Map(
+            p.updatedLedgerEntries.map((l) => [l.entry_id, l]),
+          );
+          return {
+            ...prev,
+            documents: prev.documents.map((d) =>
+              d.doc_id === docId ? p.updatedDoc : d,
+            ),
+            ledger: [
+              ...p.newLedgerEntries,
+              ...prev.ledger.map((l) => ledgerUpdates.get(l.entry_id) ?? l),
+            ],
+          };
+        },
+        `บันทึกรับชำระสำหรับ ${docId} เรียบร้อย`,
+      );
+      return plan !== null;
+    },
+    [runMutation],
+  );
+
+  const issueCreditNote = useCallback(
+    async (
+      originalDocId: string,
+      input: IssueCreditNoteInput,
+    ): Promise<boolean> => {
+      const plan = await runMutation(
+        (adapter) => adapter.issueCreditNote(originalDocId, input),
+        (p, prev) => {
+          const restoredMap = new Map(
+            p.restoredItems.map((it) => [it.item_id, it]),
+          );
+          return {
+            ...prev,
+            items: prev.items.map((it) => restoredMap.get(it.item_id) ?? it),
+            documents: [p.creditNoteDoc, ...prev.documents],
+            ledger: [p.ledgerEntry, ...prev.ledger],
+            stockLedger: [...prev.stockLedger, ...p.stockMoves],
+          };
+        },
+        `ออกใบลดหนี้อ้างอิง ${originalDocId} เรียบร้อย`,
+      );
+      return plan !== null;
+    },
+    [runMutation],
+  );
+
   const cancelDocument = useCallback(
     async (docId: string): Promise<boolean> => {
       const cancelDate =
@@ -923,6 +985,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     deleteDraftDocument,
     submitDocument,
     markDocumentPaid,
+    recordPayment,
+    issueCreditNote,
     cancelDocument,
     convertQtToInv,
     addLedgerEntry,

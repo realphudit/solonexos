@@ -7,7 +7,12 @@ import type {
   NegativeMarginOrderAlert,
   OverdueInvoiceAlert,
 } from '../types/solonexos';
-import { getDocumentCogs, getTodayYmd, round2 } from './calculations';
+import {
+  getDocumentCogs,
+  getDocumentPaymentProgress,
+  getTodayYmd,
+  round2,
+} from './calculations';
 
 export const OVERDUE_THRESHOLD_DAYS = 15;
 export const OVERDUE_PAST_DUE_GRACE_DAYS = 7;
@@ -30,7 +35,15 @@ export function computeAlerts(
   const overdueInvoices: OverdueInvoiceAlert[] = [];
 
   for (const doc of documents) {
-    if (doc.doc_type !== 'INV' || doc.status !== 'Submitted') continue;
+    if (
+      doc.doc_type !== 'INV' ||
+      (doc.status !== 'Submitted' && doc.status !== 'Partial')
+    ) {
+      continue;
+    }
+    const progress = getDocumentPaymentProgress(doc);
+    if (progress.remainingGross <= 0) continue;
+
     const daysOutstanding = diffDaysYmd(asOfDate, doc.date);
     const daysPastDue = diffDaysYmd(asOfDate, doc.due_date || doc.date);
     if (
@@ -46,8 +59,8 @@ export function computeAlerts(
         due_date: doc.due_date,
         days_outstanding: daysOutstanding,
         days_past_due: daysPastDue,
-        gross_amount: doc.gross_amount,
-        net_receivable: doc.net_receivable,
+        gross_amount: progress.remainingGross,
+        net_receivable: progress.remainingNet,
       });
     }
   }
@@ -80,7 +93,9 @@ export function computeAlerts(
   for (const doc of documents) {
     if (
       doc.doc_type !== 'INV' ||
-      (doc.status !== 'Submitted' && doc.status !== 'Paid')
+      (doc.status !== 'Submitted' &&
+        doc.status !== 'Partial' &&
+        doc.status !== 'Paid')
     ) {
       continue;
     }

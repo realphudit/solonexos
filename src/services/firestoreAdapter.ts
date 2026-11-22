@@ -14,13 +14,19 @@ import {
 import {
   assertSafeDocId,
   mergeImportedItems,
+  planCreditNote,
   planDocumentCancellation,
   planDocumentSubmission,
   planMarkAsPaid,
+  planRecordPayment,
   planStockAdjustment,
   stripUndefined,
   type CancelPlan,
+  type CreditNotePlan,
+  type IssueCreditNoteInput,
   type MarkPaidPlan,
+  type RecordPaymentInput,
+  type RecordPaymentPlan,
   type StockAdjustmentPlan,
   type SubmissionPlan,
 } from '../domain/documentLifecycle';
@@ -91,6 +97,10 @@ export class FirestoreAdapter implements StorageAdapter {
       phone: settings.phone || '',
       defaultWhtRate: Math.max(0, Number(settings.defaultWhtRate) || 0),
       vatRegistered: Boolean(settings.vatRegistered),
+      bankName: settings.bankName || '',
+      bankAccountNo: settings.bankAccountNo || '',
+      bankAccountName: settings.bankAccountName || '',
+      promptPayId: settings.promptPayId || '',
       updatedAt: settings.updatedAt || new Date().toISOString(),
     };
     if (settings.demoAsOfDate) {
@@ -354,6 +364,135 @@ export class FirestoreAdapter implements StorageAdapter {
         );
       }
       return { updatedDoc, updatedLedgerEntries };
+    });
+  }
+
+  async recordPayment(
+    docId: string,
+    input: RecordPaymentInput,
+  ): Promise<RecordPaymentPlan> {
+    const ledgerQuery = query(
+      this.userCol('ledger'),
+      where('doc_ref', '==', docId),
+    );
+    const matchedLedgerSnap = await getDocs(ledgerQuery);
+    const candidateLedgerIds = matchedLedgerSnap.docs.map((d) => d.id);
+
+    return runTransaction(this.db, async (transaction) => {
+      const docRef = this.userDoc('documents', docId, 'เลขที่เอกสาร');
+      const [docSnap, ...ledgerSnaps] = await Promise.all([
+        transaction.get(docRef),
+        ...candidateLedgerIds.map((id) =>
+          transaction.get(this.userDoc('ledger', id, 'รหัสรายการบัญชี')),
+        ),
+      ]);
+      if (!docSnap.exists()) {
+        throw new Error(`ไม่พบเอกสาร ${docId}`);
+      }
+      const liveDoc = docSnap.data() as BusinessDocument;
+      const liveLedgerEntries = ledgerSnaps
+        .filter((s) => s.exists())
+        .map((s) => s.data() as LedgerEntry);
+
+      const plan = planRecordPayment(liveDoc, liveLedgerEntries, [], input);
+      const nonce = randomNonce();
+
+      const updatedDoc = stripUndefined(plan.updatedDoc);
+      const updatedLedgerEntries = plan.updatedLedgerEntries.map((e) =>
+        stripUndefined(e),
+      );
+      const newLedgerEntries = plan.newLedgerEntries.map((e, idx) =>
+        stripUndefined({
+          ...e,
+          entry_id: `LED-PAY-${liveDoc.doc_id}-${nonce}-${idx + 1}`,
+        }),
+      );
+
+      transaction.set(docRef, updatedDoc);
+      for (const updatedEntry of updatedLedgerEntries) {
+        transaction.set(
+          this.userDoc('ledger', updatedEntry.entry_id, 'รหัสรายการบัญชี'),
+          updatedEntry,
+        );
+      }
+      for (const newEntry of newLedgerEntries) {
+        transaction.set(
+          this.userDoc('ledger', newEntry.entry_id, 'รหัสรายการบัญชี'),
+          newEntry,
+        );
+      }
+      return { updatedDoc, updatedLedgerEntries, newLedgerEntries };
+    });
+  }
+
+  async issueCreditNote(
+    originalDocId: string,
+    input: IssueCreditNoteInput,
+  ): Promise<CreditNotePlan> {
+    return runTransaction(this.db, async (transaction) => {
+      const origRef = this.userDoc('documents', originalDocId, 'เลขที่เอกสาร');
+      const origSnap = await transaction.get(origRef);
+      if (!origSnap.exists()) {
+        throw new Error(`ไม่พบใบแจ้งหนี้อ้างอิง ${originalDocId}`);
+      }
+      const liveOrigDoc = origSnap.data() as BusinessDocument;
+
+      const distinctItemIds = Array.from(
+        new Set(liveOrigDoc.items.map((l) => l.item_id)),
+      );
+      const itemSnaps = await Promise.all(
+        distinctItemIds.map((id) =>
+          transaction.get(this.userDoc('items', id, 'รหัสสินค้า/บริการ')),
+        ),
+      );
+      const liveItems = itemSnaps
+        .filter((s) => s.exists())
+        .map((s) => s.data() as Item);
+
+      const plan = planCreditNote(liveOrigDoc, liveItems, [], [], [], input);
+      const nonce = randomNonce();
+      const uniqueCnId = `CN-${liveOrigDoc.doc_id}-${nonce}`;
+
+      const creditNoteDoc = stripUndefined({
+        ...plan.creditNoteDoc,
+        doc_id: uniqueCnId,
+      });
+      const restoredItems = plan.restoredItems.map((it) => stripUndefined(it));
+      const stockMoves = plan.stockMoves.map((move, idx) =>
+        stripUndefined({
+          ...move,
+          move_id: `STK-CN-${uniqueCnId}-${idx + 1}`,
+          doc_ref: uniqueCnId,
+        }),
+      );
+      const ledgerEntry = stripUndefined({
+        ...plan.ledgerEntry,
+        entry_id: `LED-${uniqueCnId}`,
+        doc_ref: uniqueCnId,
+      });
+
+      transaction.set(
+        this.userDoc('documents', creditNoteDoc.doc_id, 'เลขที่ใบลดหนี้'),
+        creditNoteDoc,
+      );
+      for (const restored of restoredItems) {
+        transaction.set(
+          this.userDoc('items', restored.item_id, 'รหัสสินค้า/บริการ'),
+          restored,
+        );
+      }
+      for (const move of stockMoves) {
+        transaction.set(
+          this.userDoc('stock_ledger', move.move_id, 'Move ID'),
+          move,
+        );
+      }
+      transaction.set(
+        this.userDoc('ledger', ledgerEntry.entry_id, 'รหัสรายการบัญชี'),
+        ledgerEntry,
+      );
+
+      return { creditNoteDoc, restoredItems, stockMoves, ledgerEntry };
     });
   }
 

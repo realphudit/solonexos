@@ -4,10 +4,13 @@ import { calculateDashboardMetrics } from '../src/domain/calculations';
 import {
   assertSafeDocId,
   convertQuotationToInvoice,
+  getDocumentPaymentProgress,
   mergeImportedItems,
+  planCreditNote,
   planDocumentCancellation,
   planDocumentSubmission,
   planMarkAsPaid,
+  planRecordPayment,
   planStockAdjustment,
   recalculateDocumentTotals,
   stripUndefined,
@@ -217,5 +220,134 @@ describe('Document Lifecycle, 1-Click QT->INV & Oversell Guard', () => {
     expect(sku02After.selling_price).toBe(165);
     expect(sku02After.current_stock).toBe(30);
     expect(sku02After.opening_stock).toBe(140);
+  });
+
+  it('supports deposit / partial payments and maintains exact AR + Cash ledger invariant', () => {
+    const caseA = createCaseASeed();
+    const inv05 = caseA.documents.find((d) => d.doc_id === 'INV-A2701-05')!;
+    const half = Math.round(inv05.gross_amount / 2);
+
+    // 1st installment: 50% deposit
+    const plan1 = planRecordPayment(
+      inv05,
+      caseA.ledger,
+      caseA.ledger.map((e) => e.entry_id),
+      {
+        amountGross: half,
+        date: '2027-01-31',
+        method: 'PromptPay QR',
+        note: 'มัดจำ 50%',
+      },
+    );
+    expect(plan1.updatedDoc.status).toBe('Partial');
+    expect(plan1.updatedDoc.paid_date).toBe('');
+    expect(plan1.updatedDoc.payments).toHaveLength(1);
+    const prog1 = getDocumentPaymentProgress(plan1.updatedDoc);
+    expect(prog1.paidGross).toBe(half);
+    expect(prog1.remainingGross).toBe(inv05.gross_amount - half);
+
+    const ledgerAfter1 = [
+      ...caseA.ledger.map(
+        (e) =>
+          plan1.updatedLedgerEntries.find((u) => u.entry_id === e.entry_id) ?? e,
+      ),
+      ...plan1.newLedgerEntries,
+    ];
+    const inv05LedgerSum1 = ledgerAfter1
+      .filter((e) => e.type === 'INCOME' && e.doc_ref === inv05.doc_id)
+      .reduce((s, e) => s + e.amount, 0);
+    expect(inv05LedgerSum1).toBe(inv05.gross_amount);
+
+    // 2nd installment: remaining balance -> Paid
+    const plan2 = planRecordPayment(
+      plan1.updatedDoc,
+      ledgerAfter1,
+      ledgerAfter1.map((e) => e.entry_id),
+      {
+        amountGross: prog1.remainingGross,
+        date: '2027-02-02',
+        method: 'โอนเงิน',
+      },
+    );
+    expect(plan2.updatedDoc.status).toBe('Paid');
+    expect(plan2.updatedDoc.paid_date).toBe('2027-02-02');
+    expect(plan2.updatedDoc.payments).toHaveLength(2);
+    expect(getDocumentPaymentProgress(plan2.updatedDoc).remainingGross).toBe(0);
+
+    const ledgerAfter2 = [
+      ...ledgerAfter1.map(
+        (e) =>
+          plan2.updatedLedgerEntries.find((u) => u.entry_id === e.entry_id) ?? e,
+      ),
+      ...plan2.newLedgerEntries,
+    ];
+    const inv05Entries2 = ledgerAfter2.filter(
+      (e) => e.type === 'INCOME' && e.doc_ref === inv05.doc_id,
+    );
+    expect(inv05Entries2.every((e) => e.status === 'Paid')).toBe(true);
+    expect(inv05Entries2.reduce((s, e) => s + e.amount, 0)).toBe(
+      inv05.gross_amount,
+    );
+  });
+
+  it('issues Credit Note (CN) with optional Product stock restock and blocks invalid targets', () => {
+    const caseB = createCaseBSeed();
+    const ord05 = caseB.documents.find((d) => d.doc_id === 'ORD-B2701-05')!;
+    const stockBefore = new Map(
+      caseB.items.map((it) => [it.item_id, it.current_stock]),
+    );
+
+    const cnPlan = planCreditNote(
+      ord05,
+      caseB.items,
+      caseB.documents.map((d) => d.doc_id),
+      caseB.stockLedger.map((m) => m.move_id),
+      caseB.ledger.map((e) => e.entry_id),
+      {
+        date: '2027-01-31',
+        amountGross: ord05.gross_amount,
+        reason: 'ลูกค้าคืนสินค้าครบออเดอร์',
+        restockItems: true,
+      },
+    );
+
+    expect(cnPlan.creditNoteDoc.doc_type).toBe('CN');
+    expect(cnPlan.creditNoteDoc.doc_id.startsWith('CN-')).toBe(true);
+    expect(cnPlan.creditNoteDoc.source_inv_id).toBe('ORD-B2701-05');
+    expect(cnPlan.creditNoteDoc.status).toBe('Submitted');
+    expect(cnPlan.creditNoteDoc.stock_deducted).toBe(false);
+    expect(cnPlan.stockMoves.length).toBeGreaterThan(0);
+    expect(cnPlan.stockMoves.every((m) => m.direction === 'IN')).toBe(true);
+    expect(cnPlan.ledgerEntry.doc_ref).toBe(cnPlan.creditNoteDoc.doc_id);
+    expect(cnPlan.ledgerEntry.type).toBe('EXPENSE');
+
+    for (const restored of cnPlan.restoredItems) {
+      const expectedIncrease = ord05.items
+        .filter((l) => l.item_id === restored.item_id)
+        .reduce((s, l) => s + l.qty, 0);
+      expect(restored.current_stock).toBe(
+        stockBefore.get(restored.item_id)! + expectedIncrease,
+      );
+    }
+
+    // Over-amount or Draft invoice must be rejected
+    const draftDoc = { ...ord05, status: 'Draft' as const };
+    expect(() =>
+      planCreditNote(draftDoc, caseB.items, [], [], [], {
+        date: '2027-01-31',
+        amountGross: 100,
+        reason: 'test',
+        restockItems: false,
+      }),
+    ).toThrow(/ไม่สามารถออกใบลดหนี้/);
+
+    expect(() =>
+      planCreditNote(ord05, caseB.items, [], [], [], {
+        date: '2027-01-31',
+        amountGross: ord05.gross_amount + 500,
+        reason: 'over',
+        restockItems: false,
+      }),
+    ).toThrow(/ยอดใบลดหนี้/);
   });
 });
