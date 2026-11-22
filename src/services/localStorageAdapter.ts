@@ -1,8 +1,15 @@
 import {
+  assertSafeDocId,
+  mergeImportedItems,
   planDocumentCancellation,
   planDocumentSubmission,
   planMarkAsPaid,
   planStockAdjustment,
+  stripUndefined,
+  type CancelPlan,
+  type MarkPaidPlan,
+  type StockAdjustmentPlan,
+  type SubmissionPlan,
 } from '../domain/documentLifecycle';
 import { getSeedDataset } from '../seed';
 import type {
@@ -52,7 +59,7 @@ export class LocalStorageAdapter implements StorageAdapter {
   private write(data: SoloNexDataset): void {
     window.localStorage.setItem(
       storageKeyForCase(this.caseKey),
-      JSON.stringify(data),
+      JSON.stringify(stripUndefined(data)),
     );
   }
 
@@ -62,22 +69,25 @@ export class LocalStorageAdapter implements StorageAdapter {
 
   async saveSettings(settings: ShopSettings): Promise<ShopSettings> {
     const data = this.read();
-    const updated = { ...settings, updatedAt: new Date().toISOString() };
+    const updated = stripUndefined({
+      ...settings,
+      updatedAt: new Date().toISOString(),
+    });
     this.write({ ...data, settings: updated });
     return updated;
   }
 
   async upsertCustomer(customer: Customer): Promise<Customer> {
+    const safeId = assertSafeDocId(customer.customer_id, 'รหัสลูกค้า');
+    const normalized = stripUndefined({ ...customer, customer_id: safeId });
     const data = this.read();
-    const idx = data.customers.findIndex(
-      (c) => c.customer_id === customer.customer_id,
-    );
+    const idx = data.customers.findIndex((c) => c.customer_id === safeId);
     const customers =
       idx >= 0
-        ? data.customers.map((c, i) => (i === idx ? customer : c))
-        : [...data.customers, customer];
+        ? data.customers.map((c, i) => (i === idx ? normalized : c))
+        : [...data.customers, normalized];
     this.write({ ...data, customers });
-    return customer;
+    return normalized;
   }
 
   async deleteCustomer(customerId: string): Promise<void> {
@@ -89,14 +99,16 @@ export class LocalStorageAdapter implements StorageAdapter {
   }
 
   async upsertItem(item: Item): Promise<Item> {
+    const safeId = assertSafeDocId(item.item_id, 'รหัสสินค้า/บริการ');
+    const normalized = stripUndefined({ ...item, item_id: safeId });
     const data = this.read();
-    const idx = data.items.findIndex((it) => it.item_id === item.item_id);
+    const idx = data.items.findIndex((it) => it.item_id === safeId);
     const items =
       idx >= 0
-        ? data.items.map((it, i) => (i === idx ? item : it))
-        : [...data.items, item];
+        ? data.items.map((it, i) => (i === idx ? normalized : it))
+        : [...data.items, normalized];
     this.write({ ...data, items });
-    return item;
+    return normalized;
   }
 
   async deleteItem(itemId: string): Promise<void> {
@@ -113,7 +125,7 @@ export class LocalStorageAdapter implements StorageAdapter {
     qty: number,
     date: string,
     note: string,
-  ): Promise<void> {
+  ): Promise<StockAdjustmentPlan> {
     const data = this.read();
     const item = data.items.find((it) => it.item_id === itemId);
     if (!item) {
@@ -135,25 +147,41 @@ export class LocalStorageAdapter implements StorageAdapter {
       items,
       stockLedger: [...data.stockLedger, plan.stockMove],
     });
+    return plan;
   }
 
   async saveDraftDocument(doc: BusinessDocument): Promise<BusinessDocument> {
+    const safeId = assertSafeDocId(doc.doc_id, 'เลขที่เอกสาร');
+    const normalized = stripUndefined({ ...doc, doc_id: safeId });
     const data = this.read();
-    const idx = data.documents.findIndex((d) => d.doc_id === doc.doc_id);
+    const idx = data.documents.findIndex((d) => d.doc_id === safeId);
     if (idx >= 0 && data.documents[idx].status !== 'Draft') {
       throw new Error(
-        `เอกสาร ${doc.doc_id} ถูก Submit แล้ว ไม่สามารถแก้ไขได้โดยตรง (หลักความถูกต้องทางบัญชี)`,
+        `เอกสาร ${safeId} ถูก Submit แล้ว ไม่สามารถแก้ไขได้โดยตรง (หลักความถูกต้องทางบัญชี)`,
       );
     }
     const documents =
       idx >= 0
-        ? data.documents.map((d, i) => (i === idx ? doc : d))
-        : [doc, ...data.documents];
+        ? data.documents.map((d, i) => (i === idx ? normalized : d))
+        : [normalized, ...data.documents];
     this.write({ ...data, documents });
-    return doc;
+    return normalized;
   }
 
-  async submitDocument(docId: string): Promise<void> {
+  async deleteDraftDocument(docId: string): Promise<void> {
+    const data = this.read();
+    const target = data.documents.find((d) => d.doc_id === docId);
+    if (!target) return;
+    if (target.status !== 'Draft') {
+      throw new Error(`ลบได้เฉพาะเอกสารฉบับร่าง (Draft) เท่านั้น (${docId} เป็น ${target.status})`);
+    }
+    this.write({
+      ...data,
+      documents: data.documents.filter((d) => d.doc_id !== docId),
+    });
+  }
+
+  async submitDocument(docId: string): Promise<SubmissionPlan> {
     const data = this.read();
     const target = data.documents.find((d) => d.doc_id === docId);
     if (!target) {
@@ -177,9 +205,10 @@ export class LocalStorageAdapter implements StorageAdapter {
       : data.ledger;
     const stockLedger = [...data.stockLedger, ...plan.stockMoves];
     this.write({ ...data, items, documents, ledger, stockLedger });
+    return plan;
   }
 
-  async markDocumentPaid(docId: string, paidDate: string): Promise<void> {
+  async markDocumentPaid(docId: string, paidDate: string): Promise<MarkPaidPlan> {
     const data = this.read();
     const target = data.documents.find((d) => d.doc_id === docId);
     if (!target) {
@@ -196,9 +225,10 @@ export class LocalStorageAdapter implements StorageAdapter {
       ),
       ledger: data.ledger.map((l) => updatedLedgerMap.get(l.entry_id) ?? l),
     });
+    return plan;
   }
 
-  async cancelDocument(docId: string, cancelDate: string): Promise<void> {
+  async cancelDocument(docId: string, cancelDate: string): Promise<CancelPlan> {
     const data = this.read();
     const target = data.documents.find((d) => d.doc_id === docId);
     if (!target) {
@@ -224,17 +254,20 @@ export class LocalStorageAdapter implements StorageAdapter {
       ledger: data.ledger.filter((l) => !reversedSet.has(l.entry_id)),
       stockLedger: [...data.stockLedger, ...plan.compensatingStockMoves],
     });
+    return plan;
   }
 
   async addLedgerEntry(entry: LedgerEntry): Promise<LedgerEntry> {
+    const safeId = assertSafeDocId(entry.entry_id, 'รหัสรายการบัญชี');
+    const normalized = stripUndefined({ ...entry, entry_id: safeId });
     const data = this.read();
-    const idx = data.ledger.findIndex((e) => e.entry_id === entry.entry_id);
+    const idx = data.ledger.findIndex((e) => e.entry_id === safeId);
     const ledger =
       idx >= 0
-        ? data.ledger.map((e, i) => (i === idx ? entry : e))
-        : [...data.ledger, entry];
+        ? data.ledger.map((e, i) => (i === idx ? normalized : e))
+        : [...data.ledger, normalized];
     this.write({ ...data, ledger });
-    return entry;
+    return normalized;
   }
 
   async deleteLedgerEntry(entryId: string): Promise<void> {
@@ -245,38 +278,53 @@ export class LocalStorageAdapter implements StorageAdapter {
     });
   }
 
-  async importCustomers(incoming: Customer[]): Promise<number> {
+  async importCustomers(incoming: Customer[]): Promise<Customer[]> {
     const data = this.read();
     const map = new Map(data.customers.map((c) => [c.customer_id, c]));
+    const cleanIncoming: Customer[] = [];
     for (const row of incoming) {
-      map.set(row.customer_id, row);
+      const safeId = assertSafeDocId(row.customer_id, 'รหัสลูกค้า');
+      const normalized = stripUndefined({ ...row, customer_id: safeId });
+      map.set(safeId, normalized);
+      cleanIncoming.push(normalized);
     }
     this.write({ ...data, customers: Array.from(map.values()) });
-    return incoming.length;
+    return cleanIncoming;
   }
 
-  async importItems(incoming: Item[]): Promise<number> {
+  async importItems(incoming: Item[]): Promise<Item[]> {
     const data = this.read();
-    const map = new Map(data.items.map((it) => [it.item_id, it]));
-    for (const row of incoming) {
-      map.set(row.item_id, row);
-    }
-    this.write({ ...data, items: Array.from(map.values()) });
-    return incoming.length;
+    const cleanIncoming = incoming.map((row) =>
+      stripUndefined({
+        ...row,
+        item_id: assertSafeDocId(row.item_id, 'รหัสสินค้า/บริการ'),
+      }),
+    );
+    const { mergedAll, upsertedItems } = mergeImportedItems(
+      data.items,
+      cleanIncoming,
+    );
+    this.write({ ...data, items: mergedAll });
+    return upsertedItems;
   }
 
-  async importLedger(incoming: LedgerEntry[]): Promise<number> {
+  async importLedger(incoming: LedgerEntry[]): Promise<LedgerEntry[]> {
     const data = this.read();
     const map = new Map(data.ledger.map((e) => [e.entry_id, e]));
+    const cleanIncoming: LedgerEntry[] = [];
     for (const row of incoming) {
-      map.set(row.entry_id, row);
+      const safeId = assertSafeDocId(row.entry_id, 'รหัสรายการบัญชี');
+      const normalized = stripUndefined({ ...row, entry_id: safeId });
+      map.set(safeId, normalized);
+      cleanIncoming.push(normalized);
     }
     this.write({ ...data, ledger: Array.from(map.values()) });
-    return incoming.length;
+    return cleanIncoming;
   }
 
   async replaceWithSeed(seed: SoloNexDataset): Promise<SoloNexDataset> {
-    this.write(seed);
-    return seed;
+    const clean = stripUndefined(seed);
+    this.write(clean);
+    return clean;
   }
 }

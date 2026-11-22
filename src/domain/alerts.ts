@@ -1,6 +1,7 @@
 import type {
   AlertSummary,
   BusinessDocument,
+  BusinessMode,
   Item,
   LowStockAlert,
   NegativeMarginOrderAlert,
@@ -9,6 +10,7 @@ import type {
 import { getDocumentCogs, getTodayYmd, round2 } from './calculations';
 
 export const OVERDUE_THRESHOLD_DAYS = 15;
+export const OVERDUE_PAST_DUE_GRACE_DAYS = 7;
 
 export function diffDaysYmd(laterYmd: string, earlierYmd: string): number {
   const [y1, m1, d1] = laterYmd.split('-').map(Number);
@@ -23,13 +25,19 @@ export function computeAlerts(
   documents: BusinessDocument[],
   items: Item[],
   asOfDate: string = getTodayYmd(),
+  mode: BusinessMode = 'retail',
 ): AlertSummary {
   const overdueInvoices: OverdueInvoiceAlert[] = [];
 
   for (const doc of documents) {
     if (doc.doc_type !== 'INV' || doc.status !== 'Submitted') continue;
     const daysOutstanding = diffDaysYmd(asOfDate, doc.date);
-    if (daysOutstanding > OVERDUE_THRESHOLD_DAYS) {
+    const daysPastDue = diffDaysYmd(asOfDate, doc.due_date || doc.date);
+    if (
+      daysPastDue > 0 &&
+      (daysPastDue > OVERDUE_PAST_DUE_GRACE_DAYS ||
+        daysOutstanding > OVERDUE_THRESHOLD_DAYS)
+    ) {
       overdueInvoices.push({
         doc_id: doc.doc_id,
         customer_id: doc.customer_id,
@@ -37,13 +45,18 @@ export function computeAlerts(
         date: doc.date,
         due_date: doc.due_date,
         days_outstanding: daysOutstanding,
+        days_past_due: daysPastDue,
         gross_amount: doc.gross_amount,
         net_receivable: doc.net_receivable,
       });
     }
   }
 
-  overdueInvoices.sort((a, b) => b.days_outstanding - a.days_outstanding);
+  overdueInvoices.sort(
+    (a, b) =>
+      b.days_past_due - a.days_past_due ||
+      b.days_outstanding - a.days_outstanding,
+  );
   const overdueTotalGross = round2(
     overdueInvoices.reduce((sum, inv) => sum + inv.gross_amount, 0),
   );
@@ -71,6 +84,14 @@ export function computeAlerts(
     ) {
       continue;
     }
+    const hasRetailChannelCosts =
+      (doc.gp_fee || 0) > 0 ||
+      (doc.shipping_cost || 0) > 0 ||
+      (doc.ad_spend || 0) > 0;
+    if (mode === 'service' && !hasRetailChannelCosts) {
+      continue;
+    }
+
     const cogs = getDocumentCogs(doc);
     const netContribution = round2(
       doc.gross_amount -

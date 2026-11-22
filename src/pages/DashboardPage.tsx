@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, FileText, Sparkles } from 'lucide-react';
+import { ArrowRight, Calendar, FileText, Sparkles } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
 import { formatThaiDate, formatThb } from '../domain/formatters';
 import { AlertsPanel } from '../components/dashboard/AlertsPanel';
@@ -7,10 +7,38 @@ import { KpiCards } from '../components/dashboard/KpiCards';
 import { RevenueExpenseChart } from '../components/dashboard/RevenueExpenseChart';
 import { VatMeterCard } from '../components/dashboard/VatMeterCard';
 import { StatusBadge } from '../components/common/StatusBadge';
+import type { PeriodFilter } from '../types/solonexos';
+
+function encodePeriodValue(filter: PeriodFilter): string {
+  if (filter.type === 'all' || !filter.value) return 'all';
+  return `${filter.type}:${filter.value}`;
+}
+
+function decodePeriodValue(encoded: string): PeriodFilter {
+  if (encoded === 'all') return { type: 'all' };
+  const [type, value] = encoded.split(':');
+  if (type === 'year' && value) return { type: 'year', value };
+  if (type === 'month' && value) return { type: 'month', value };
+  return { type: 'all' };
+}
 
 export const DashboardPage: React.FC = () => {
-  const { dataset, metrics, alerts, setActivePage, triggerPrint } = useSoloNex();
-  const recentDocs = dataset.documents.slice(0, 5);
+  const {
+    dataset,
+    metrics,
+    alerts,
+    periodFilter,
+    setPeriodFilter,
+    availablePeriods,
+    setActivePage,
+    triggerPrint,
+  } = useSoloNex();
+
+  const recentDocs = [...dataset.documents]
+    .sort(
+      (a, b) => b.date.localeCompare(a.date) || b.doc_id.localeCompare(a.doc_id),
+    )
+    .slice(0, 5);
 
   return (
     <div className="space-y-5">
@@ -24,15 +52,40 @@ export const DashboardPage: React.FC = () => {
             {formatThaiDate(metrics.asOfDate)}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setActivePage('documents')}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-navy text-white text-xs font-semibold hover:bg-brand-navy-dark shadow-sm"
-        >
-          <Sparkles className="w-4 h-4 text-emerald-300" />
-          สร้างใบเสนอราคา / ใบแจ้งหนี้ใหม่
-          <ArrowRight className="w-3.5 h-3.5" />
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-xs shadow-sm">
+            <Calendar className="w-3.5 h-3.5 text-brand-navy" />
+            <span className="font-semibold text-slate-600">ช่วงเวลา:</span>
+            <select
+              value={encodePeriodValue(periodFilter)}
+              onChange={(e) => setPeriodFilter(decodePeriodValue(e.target.value))}
+              className="bg-transparent font-semibold text-brand-navy focus:outline-none"
+            >
+              <option value="all">ทั้งหมด (All Time)</option>
+              {availablePeriods.years.map((y) => (
+                <option key={`year-${y}`} value={`year:${y}`}>
+                  ทั้งปี {y} (พ.ศ. {Number.parseInt(y, 10) + 543})
+                </option>
+              ))}
+              {availablePeriods.months.map((m) => (
+                <option key={`month-${m}`} value={`month:${m}`}>
+                  เดือน {m}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setActivePage('documents')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-navy text-white text-xs font-semibold hover:bg-brand-navy-dark shadow-sm"
+          >
+            <Sparkles className="w-4 h-4 text-emerald-300" />
+            สร้างใบเสนอราคา / ใบแจ้งหนี้ใหม่
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       <KpiCards metrics={metrics} />

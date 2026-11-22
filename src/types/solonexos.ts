@@ -11,6 +11,10 @@ export type StockDirection = 'IN' | 'OUT';
 
 export type StorageMode = 'demo' | 'live';
 export type DemoCaseKey = 'caseA' | 'caseB';
+export interface PeriodFilter {
+  type: 'all' | 'year' | 'month';
+  value?: string;
+}
 export type NavPage =
   | 'dashboard'
   | 'customers'
@@ -176,6 +180,7 @@ export interface OverdueInvoiceAlert {
   date: string;
   due_date: string;
   days_outstanding: number;
+  days_past_due: number;
   gross_amount: number;
   net_receivable: number;
 }

@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
 import { Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
-import { generateNextId } from '../domain/documentLifecycle';
+import {
+  assertSafeDocId,
+  generateNextId,
+} from '../domain/documentLifecycle';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import type { Customer, CustomerType } from '../types/solonexos';
 
 const EMPTY_CUSTOMER: Customer = {
@@ -16,11 +20,13 @@ const EMPTY_CUSTOMER: Customer = {
 };
 
 export const CustomersPage: React.FC = () => {
-  const { dataset, upsertCustomer, deleteCustomer } = useSoloNex();
+  const { dataset, upsertCustomer, deleteCustomer, notify } = useSoloNex();
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<string>('ALL');
   const [editing, setEditing] = useState<Customer | null>(null);
   const [isNew, setIsNew] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<Customer | null>(null);
 
   const filtered = dataset.customers.filter((c) => {
     const matchType =
@@ -46,9 +52,32 @@ export const CustomersPage: React.FC = () => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
-    await upsertCustomer(editing);
-    setEditing(null);
+    try {
+      const safeId = assertSafeDocId(editing.customer_id, 'รหัสลูกค้า');
+      if (
+        isNew &&
+        dataset.customers.some((c) => c.customer_id === safeId)
+      ) {
+        notify('error', `รหัสลูกค้า ${safeId} มีอยู่แล้ว กรุณาใช้รหัสอื่น`);
+        return;
+      }
+      setSaving(true);
+      const ok = await upsertCustomer({ ...editing, customer_id: safeId });
+      if (ok) setEditing(null);
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof Error ? err.message : 'รหัสลูกค้าไม่ถูกต้อง',
+      );
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const refCountForDelete = confirmDelete
+    ? dataset.documents.filter((d) => d.customer_id === confirmDelete.customer_id)
+        .length
+    : 0;
 
   return (
     <div className="space-y-4">
@@ -144,7 +173,7 @@ export const CustomersPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void deleteCustomer(cust.customer_id)}
+                    onClick={() => setConfirmDelete(cust)}
                     className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
                     title="ลบ"
                   >
@@ -295,6 +324,7 @@ export const CustomersPage: React.FC = () => {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => setEditing(null)}
                   className="px-4 py-2 rounded-lg border border-slate-300"
                 >
@@ -302,15 +332,38 @@ export const CustomersPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-brand-emerald text-white font-semibold"
+                  disabled={saving}
+                  className="px-4 py-2 rounded-lg bg-brand-emerald text-white font-semibold disabled:opacity-50"
                 >
-                  บันทึกข้อมูล
+                  {saving ? 'กำลังบันทึก...' : 'บันทึกข้อมูล'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        title="ยืนยันลบข้อมูลลูกค้า"
+        message={
+          confirmDelete
+            ? `ต้องการลบ "${confirmDelete.name}" (${confirmDelete.customer_id}) ใช่หรือไม่?` +
+              (refCountForDelete > 0
+                ? `\n\nคำเตือน: ลูกค้ารายนี้ถูกอ้างอิงอยู่ในเอกสารแล้ว ${refCountForDelete} ฉบับ การลบอาจทำให้ข้อมูลเลขผู้เสียภาษี/ที่อยู่บน PDF เดิมแสดงไม่ครบ`
+                : '')
+            : ''
+        }
+        confirmLabel="ลบลูกค้า"
+        variant="danger"
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={async () => {
+          if (confirmDelete) {
+            await deleteCustomer(confirmDelete.customer_id);
+          }
+          setConfirmDelete(null);
+        }}
+      />
     </div>
   );
 };

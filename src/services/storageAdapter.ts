@@ -1,4 +1,10 @@
 import type {
+  CancelPlan,
+  MarkPaidPlan,
+  StockAdjustmentPlan,
+  SubmissionPlan,
+} from '../domain/documentLifecycle';
+import type {
   BusinessDocument,
   Customer,
   Item,
@@ -21,15 +27,16 @@ export interface StorageAdapter {
     qty: number,
     date: string,
     note: string,
-  ): Promise<void>;
+  ): Promise<StockAdjustmentPlan>;
   saveDraftDocument(doc: BusinessDocument): Promise<BusinessDocument>;
-  submitDocument(docId: string): Promise<void>;
-  markDocumentPaid(docId: string, paidDate: string): Promise<void>;
-  cancelDocument(docId: string, cancelDate: string): Promise<void>;
+  deleteDraftDocument(docId: string): Promise<void>;
+  submitDocument(docId: string): Promise<SubmissionPlan>;
+  markDocumentPaid(docId: string, paidDate: string): Promise<MarkPaidPlan>;
+  cancelDocument(docId: string, cancelDate: string): Promise<CancelPlan>;
   addLedgerEntry(entry: LedgerEntry): Promise<LedgerEntry>;
   deleteLedgerEntry(entryId: string): Promise<void>;
-  importCustomers(customers: Customer[]): Promise<number>;
-  importItems(items: Item[]): Promise<number>;
-  importLedger(entries: LedgerEntry[]): Promise<number>;
+  importCustomers(customers: Customer[]): Promise<Customer[]>;
+  importItems(items: Item[]): Promise<Item[]>;
+  importLedger(entries: LedgerEntry[]): Promise<LedgerEntry[]>;
   replaceWithSeed(seed: SoloNexDataset): Promise<SoloNexDataset>;
 }

@@ -1,6 +1,18 @@
-import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import {
+  deleteApp,
+  getApp,
+  getApps,
+  initializeApp,
+  type FirebaseApp,
+} from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 
 export interface FirebaseWebConfig {
   apiKey: string;
@@ -11,6 +23,21 @@ export interface FirebaseWebConfig {
 }
 
 const RUNTIME_CONFIG_KEY = 'solonexos_firebase_config_v1';
+
+function hashConfig(cfg: FirebaseWebConfig): string {
+  const str = JSON.stringify([
+    cfg.apiKey,
+    cfg.authDomain,
+    cfg.projectId,
+    cfg.messagingSenderId,
+    cfg.appId,
+  ]);
+  let hash = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
+  }
+  return hash.toString(36);
+}
 
 export function getEnvFirebaseConfig(): FirebaseWebConfig | null {
   const apiKey = (import.meta.env.VITE_FIREBASE_API_KEY ?? '').trim();
@@ -34,10 +61,10 @@ export function getRuntimeFirebaseConfig(): FirebaseWebConfig | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<FirebaseWebConfig>;
     if (
-      !parsed.apiKey ||
-      !parsed.authDomain ||
-      !parsed.projectId ||
-      !parsed.appId
+      !parsed.apiKey?.trim() ||
+      !parsed.authDomain?.trim() ||
+      !parsed.projectId?.trim() ||
+      !parsed.appId?.trim()
     ) {
       return null;
     }
@@ -69,8 +96,27 @@ export function isFirebaseConfigured(): boolean {
 }
 
 export function saveRuntimeFirebaseConfig(config: FirebaseWebConfig): void {
+  if (
+    !config.apiKey.trim() ||
+    !config.authDomain.trim() ||
+    !config.projectId.trim() ||
+    !config.appId.trim()
+  ) {
+    throw new Error(
+      'กรุณากรอก apiKey, authDomain, projectId และ appId ให้ครบถ้วน',
+    );
+  }
   if (typeof window === 'undefined') return;
-  window.localStorage.setItem(RUNTIME_CONFIG_KEY, JSON.stringify(config));
+  window.localStorage.setItem(
+    RUNTIME_CONFIG_KEY,
+    JSON.stringify({
+      apiKey: config.apiKey.trim(),
+      authDomain: config.authDomain.trim(),
+      projectId: config.projectId.trim(),
+      messagingSenderId: config.messagingSenderId.trim(),
+      appId: config.appId.trim(),
+    }),
+  );
 }
 
 export function clearRuntimeFirebaseConfig(): void {
@@ -88,11 +134,42 @@ export function getFirebaseServices(): FirebaseServices | null {
   const { config } = getActiveFirebaseConfig();
   if (!config) return null;
 
-  const appName = `solonexos-${config.projectId}`;
-  const existing = getApps().find((a) => a.name === appName);
+  const appName = `solonexos-${config.projectId}-${hashConfig(config)}`;
+  const apps = getApps();
+  // Dispose any stale solonexos app with different credentials
+  for (const existingApp of apps) {
+    if (
+      existingApp.name.startsWith('solonexos-') &&
+      existingApp.name !== appName
+    ) {
+      void deleteApp(existingApp).catch(() => {});
+    }
+  }
+
+  const existing = apps.find((a) => a.name === appName);
   const app = existing ?? initializeApp(config, appName);
   const auth = getAuth(app);
-  const db = getFirestore(app);
+
+  let db: Firestore;
+  if (existing) {
+    db = getFirestore(app);
+  } else {
+    try {
+      db = initializeFirestore(app, {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+        ignoreUndefinedProperties: true,
+      });
+    } catch {
+      try {
+        db = initializeFirestore(app, { ignoreUndefinedProperties: true });
+      } catch {
+        db = getFirestore(app);
+      }
+    }
+  }
+
   return { app, auth, db };
 }
 

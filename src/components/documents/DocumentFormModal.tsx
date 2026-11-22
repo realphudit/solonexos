@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { AlertCircle, Plus, Trash2, X } from 'lucide-react';
 import { getTodayYmd } from '../../domain/calculations';
 import {
   addDaysYmd,
+  assertSafeDocId,
   generateNextId,
   recalculateDocumentTotals,
 } from '../../domain/documentLifecycle';
@@ -15,22 +16,25 @@ import type {
   DocumentLineItem,
   Item,
   ShopSettings,
+  StorageMode,
 } from '../../types/solonexos';
 
 interface DocumentFormModalProps {
   initialDoc?: BusinessDocument | null;
   defaultDocType?: DocType;
+  storageMode: StorageMode;
   existingDocIds: string[];
   customers: Customer[];
   items: Item[];
   settings: ShopSettings;
   onClose: () => void;
-  onSave: (doc: BusinessDocument) => Promise<void>;
+  onSave: (doc: BusinessDocument) => Promise<boolean>;
 }
 
 export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
   initialDoc,
   defaultDocType = 'INV',
+  storageMode,
   existingDocIds,
   customers,
   items,
@@ -40,7 +44,10 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
 }) => {
   const isEditing = Boolean(initialDoc);
   const isRetail = settings.businessMode === 'retail';
-  const defaultDate = settings.demoAsOfDate || getTodayYmd();
+  const defaultDate =
+    storageMode === 'demo' && settings.demoAsOfDate
+      ? settings.demoAsOfDate
+      : getTodayYmd();
 
   const [docType, setDocType] = useState<DocType>(
     initialDoc?.doc_type ?? defaultDocType,
@@ -83,46 +90,53 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
       },
     ];
   });
+  const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const selectedCustomer = customers.find((c) => c.customer_id === customerId);
+  const missingCustomerRef =
+    isEditing && Boolean(customerId) && !selectedCustomer;
 
-  const previewDoc = useMemo(
-    () =>
-      recalculateDocumentTotals({
-        doc_id: docId.trim(),
-        doc_type: docType,
-        date,
-        due_date: dueDate,
-        customer_id: customerId,
-        customer_name: selectedCustomer?.name ?? customerId,
-        items: lines,
-        wht_rate: whtRate,
-        gp_fee: gpFee,
-        shipping_cost: shippingCost,
-        ad_spend: adSpend,
-        status: 'Draft',
-        paid_date: '',
-        stock_deducted: false,
-        notes,
-        source_qt_id: initialDoc?.source_qt_id,
-      }),
-    [
-      docId,
-      docType,
+  const previewDoc = useMemo(() => {
+    const base = {
+      doc_id: docId.trim(),
+      doc_type: docType,
       date,
-      dueDate,
-      customerId,
-      selectedCustomer,
-      lines,
-      whtRate,
-      gpFee,
-      shippingCost,
-      adSpend,
-      notes,
-      initialDoc?.source_qt_id,
-    ],
-  );
+      due_date: dueDate,
+      customer_id: customerId,
+      customer_name:
+        selectedCustomer?.name ?? initialDoc?.customer_name ?? customerId,
+      items: lines,
+      wht_rate: whtRate,
+      gp_fee: gpFee,
+      shipping_cost: shippingCost,
+      ad_spend: adSpend,
+      status: 'Draft' as const,
+      paid_date: '',
+      stock_deducted: false,
+      notes: notes.trim(),
+    };
+    return recalculateDocumentTotals(
+      initialDoc?.source_qt_id
+        ? { ...base, source_qt_id: initialDoc.source_qt_id }
+        : base,
+    );
+  }, [
+    docId,
+    docType,
+    date,
+    dueDate,
+    customerId,
+    selectedCustomer,
+    initialDoc?.customer_name,
+    initialDoc?.source_qt_id,
+    lines,
+    whtRate,
+    gpFee,
+    shippingCost,
+    adSpend,
+    notes,
+  ]);
 
   const handleDocTypeChange = (nextType: DocType) => {
     setDocType(nextType);
@@ -136,7 +150,7 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
     setCustomerId(nextCustId);
     const cust = customers.find((c) => c.customer_id === nextCustId);
     if (cust && !isRetail) {
-      setWhtRate(cust.customer_type === 'B2B' ? 0.03 : 0);
+      setWhtRate(cust.customer_type === 'B2B' ? settings.defaultWhtRate : 0);
     }
   };
 
@@ -161,7 +175,10 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
 
   const handleAddLine = () => {
     const first = items[0];
-    if (!first) return;
+    if (!first) {
+      setFormError('ยังไม่มีสินค้า/บริการในระบบ กรุณาเพิ่มรายการสินค้าก่อนสร้างเอกสาร');
+      return;
+    }
     setLines((prev) => [
       ...prev,
       {
@@ -177,17 +194,32 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
 
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!previewDoc.doc_id || !previewDoc.customer_id || previewDoc.items.length === 0) {
-      return;
-    }
-    setSubmitting(true);
+    setFormError(null);
     try {
-      await onSave(previewDoc);
-      onClose();
+      const safeId = assertSafeDocId(previewDoc.doc_id, 'เลขที่เอกสาร');
+      if (!isEditing && existingDocIds.includes(safeId)) {
+        throw new Error(`เลขที่เอกสาร ${safeId} มีอยู่แล้ว กรุณาเปลี่ยนเลขใหม่`);
+      }
+      if (!previewDoc.customer_id) {
+        throw new Error('กรุณาเลือกลูกค้าก่อนบันทึกเอกสาร');
+      }
+      if (previewDoc.items.length === 0 || previewDoc.gross_amount <= 0) {
+        throw new Error('กรุณาเพิ่มรายการสินค้า/บริการและมียอดรวมมากกว่า 0 บาท');
+      }
+
+      setSubmitting(true);
+      const ok = await onSave({ ...previewDoc, doc_id: safeId });
+      if (ok) onClose();
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'ข้อมูลเอกสารไม่ถูกต้อง',
+      );
     } finally {
       setSubmitting(false);
     }
   };
+
+  const missingPrerequisites = customers.length === 0 || items.length === 0;
 
   return (
     <div className="no-print fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
@@ -208,6 +240,23 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmitForm} className="p-6 space-y-4 text-sm">
+          {missingPrerequisites && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>
+                คุณยังไม่มีข้อมูล{customers.length === 0 ? 'ลูกค้า ' : ''}
+                {items.length === 0 ? 'สินค้า/บริการ' : ''} กรุณาเพิ่มข้อมูลที่เมนูด้านซ้ายก่อนสร้างเอกสาร
+              </span>
+            </div>
+          )}
+
+          {formError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{formError}</span>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">
@@ -273,6 +322,11 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
                 onChange={(e) => handleCustomerChange(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2"
               >
+                {missingCustomerRef && (
+                  <option value={customerId}>
+                    {customerId} — {initialDoc?.customer_name} (ถูกลบจาก CRM)
+                  </option>
+                )}
                 {customers.map((c) => (
                   <option key={c.customer_id} value={c.customer_id}>
                     {c.customer_id} — {c.name} ({c.customer_type})
@@ -290,8 +344,9 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
                 className="w-full rounded-lg border border-slate-300 px-3 py-2"
               >
                 <option value="0">0% (ไม่มีหัก ณ ที่จ่าย)</option>
-                <option value="0.03">3% (งานบริการ/จ้างทำของ B2B)</option>
                 <option value="0.01">1% (ค่าขนส่ง)</option>
+                <option value="0.02">2% (ค่าโฆษณา)</option>
+                <option value="0.03">3% (งานบริการ/จ้างทำของ B2B)</option>
                 <option value="0.05">5% (ค่าเช่า/นักแสดง)</option>
               </select>
             </div>
@@ -305,8 +360,9 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
               </span>
               <button
                 type="button"
+                disabled={items.length === 0}
                 onClick={handleAddLine}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-navy text-white text-xs font-medium hover:bg-brand-navy-dark"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-navy text-white text-xs font-medium hover:bg-brand-navy-dark disabled:opacity-40"
               >
                 <Plus className="w-3.5 h-3.5" /> เพิ่มรายการ
               </button>
@@ -322,6 +378,11 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
                     onChange={(e) => handleLineItemChange(idx, e.target.value)}
                     className="col-span-12 sm:col-span-6 rounded border border-slate-300 px-2 py-1.5 text-xs"
                   >
+                    {!items.some((i) => i.item_id === line.item_id) && (
+                      <option value={line.item_id}>
+                        {line.item_id} — {line.item_name} (ถูกลบ)
+                      </option>
+                    )}
                     {items.map((it) => (
                       <option key={it.item_id} value={it.item_id}>
                         {it.item_id} — {it.name}
@@ -388,7 +449,7 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
                   min={0}
                   step="0.01"
                   value={gpFee}
-                  onChange={(e) => setGpFee(Number(e.target.value) || 0)}
+                  onChange={(e) => setGpFee(Math.max(0, Number(e.target.value) || 0))}
                   className="w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5"
                 />
               </div>
@@ -401,7 +462,9 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
                   min={0}
                   step="0.01"
                   value={shippingCost}
-                  onChange={(e) => setShippingCost(Number(e.target.value) || 0)}
+                  onChange={(e) =>
+                    setShippingCost(Math.max(0, Number(e.target.value) || 0))
+                  }
                   className="w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5"
                 />
               </div>
@@ -414,7 +477,9 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
                   min={0}
                   step="0.01"
                   value={adSpend}
-                  onChange={(e) => setAdSpend(Number(e.target.value) || 0)}
+                  onChange={(e) =>
+                    setAdSpend(Math.max(0, Number(e.target.value) || 0))
+                  }
                   className="w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5"
                 />
               </div>
@@ -434,10 +499,9 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
             />
           </div>
 
-          {/* Live Summary */}
           <div className="p-4 rounded-xl bg-slate-100 flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs text-slate-600">
-              <div>ตัวอักษร: {toThaiBahtText(previewDoc.net_receivable)}</div>
+              <div>ตัวอักษร: {toThaiBahtText(previewDoc.gross_amount)}</div>
               <div className="text-[11px] text-slate-500 mt-0.5">
                 เอกสารใหม่จะบันทึกเป็น <strong>Draft</strong> (ยังไม่นับรายได้และยังไม่ตัดสต็อกจนกว่าจะกด Submit)
               </div>
@@ -456,6 +520,7 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
+              disabled={submitting}
               onClick={onClose}
               className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
             >
@@ -463,7 +528,7 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={submitting || previewDoc.items.length === 0}
+              disabled={submitting || missingPrerequisites || previewDoc.items.length === 0}
               className="px-5 py-2 rounded-lg bg-brand-emerald text-white font-semibold hover:bg-emerald-700 disabled:opacity-50"
             >
               {submitting ? 'กำลังบันทึก...' : 'บันทึกฉบับร่าง (Draft)'}

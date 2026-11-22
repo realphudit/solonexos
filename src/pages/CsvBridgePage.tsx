@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FileSpreadsheet,
+  Info,
   Upload,
 } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
@@ -18,6 +19,7 @@ import {
   parseItemsCsv,
   parseLedgerCsv,
 } from '../domain/csvBridge';
+import { formatThb } from '../domain/formatters';
 import type { Customer, Item, LedgerEntry } from '../types/solonexos';
 
 type CsvEntity = 'customers' | 'items' | 'ledger';
@@ -38,7 +40,9 @@ export const CsvBridgePage: React.FC = () => {
   const { dataset, importCustomers, importItems, importLedger } = useSoloNex();
   const [targetType, setTargetType] = useState<CsvEntity>('customers');
   const [parseError, setParseError] = useState<string | null>(null);
-  const [parsedCustomers, setParsedCustomers] = useState<Customer[] | null>(null);
+  const [parsedCustomers, setParsedCustomers] = useState<Customer[] | null>(
+    null,
+  );
   const [parsedItems, setParsedItems] = useState<Item[] | null>(null);
   const [parsedLedger, setParsedLedger] = useState<LedgerEntry[] | null>(null);
   const [selectedFileName, setSelectedFileName] = useState<string>('');
@@ -53,6 +57,8 @@ export const CsvBridgePage: React.FC = () => {
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset input value immediately so re-uploading an edited file with same filename fires onChange
+    e.target.value = '';
     resetPreview();
     if (!file) return;
     setSelectedFileName(file.name);
@@ -81,18 +87,21 @@ export const CsvBridgePage: React.FC = () => {
         : parsedLedger?.length ?? 0;
 
   const handleConfirmImport = async () => {
-    if (readyCount === 0) return;
+    if (readyCount === 0 || importing) return;
     setImporting(true);
     try {
+      let count: number | null = null;
       if (targetType === 'customers' && parsedCustomers) {
-        await importCustomers(parsedCustomers);
+        count = await importCustomers(parsedCustomers);
       } else if (targetType === 'items' && parsedItems) {
-        await importItems(parsedItems);
+        count = await importItems(parsedItems);
       } else if (targetType === 'ledger' && parsedLedger) {
-        await importLedger(parsedLedger);
+        count = await importLedger(parsedLedger);
       }
-      resetPreview();
-      setSelectedFileName('');
+      if (count !== null) {
+        resetPreview();
+        setSelectedFileName('');
+      }
     } finally {
       setImporting(false);
     }
@@ -184,6 +193,15 @@ export const CsvBridgePage: React.FC = () => {
           นำเข้าข้อมูลจากไฟล์ CSV เข้าสู่ระบบ (Batch Upsert)
         </h3>
 
+        {targetType === 'items' && (
+          <div className="p-3 rounded-lg bg-sky-50 border border-sky-200 text-xs text-sky-900 flex items-start gap-2">
+            <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+            <span>
+              ปลอดภัยต่อสต็อก: เมื่อนำเข้า <code className="font-mono">items.csv</code> สำหรับ SKU ที่มีอยู่แล้ว ระบบจะอัปเดตราคาขาย/ต้นทุน/จุดสั่งซื้อ โดย<strong>คงสต็อกคงเหลือ (current_stock) เดิมไว้ไม่ให้ถูกเขียนทับ</strong>
+            </span>
+          </div>
+        )}
+
         <div className="flex flex-wrap gap-3 items-center text-xs">
           <label className="font-semibold text-slate-600">เลือกตารางปลายทาง:</label>
           <select
@@ -239,6 +257,59 @@ export const CsvBridgePage: React.FC = () => {
                   ? 'กำลังนำเข้า...'
                   : `ยืนยันนำเข้า ${readyCount} รายการ`}
               </button>
+            </div>
+
+            {/* Data Preview Table (first 5 rows) */}
+            <div className="bg-white rounded-lg border border-emerald-200 overflow-x-auto text-[11px]">
+              <table className="w-full">
+                <thead>
+                  <tr className="bg-emerald-100/60 text-emerald-950 border-b border-emerald-200">
+                    <th className="p-2 text-left">รหัส</th>
+                    <th className="p-2 text-left">รายการ</th>
+                    <th className="p-2 text-left">ประเภท</th>
+                    <th className="p-2 text-right">รายละเอียด / ยอดเงิน</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {targetType === 'customers' &&
+                    parsedCustomers?.slice(0, 5).map((c) => (
+                      <tr key={c.customer_id} className="border-b border-slate-100">
+                        <td className="p-2 font-mono">{c.customer_id}</td>
+                        <td className="p-2">{c.name}</td>
+                        <td className="p-2">{c.customer_type}</td>
+                        <td className="p-2 text-right">{c.province || '-'}</td>
+                      </tr>
+                    ))}
+                  {targetType === 'items' &&
+                    parsedItems?.slice(0, 5).map((it) => (
+                      <tr key={it.item_id} className="border-b border-slate-100">
+                        <td className="p-2 font-mono">{it.item_id}</td>
+                        <td className="p-2">{it.name}</td>
+                        <td className="p-2">{it.item_type}</td>
+                        <td className="p-2 text-right">
+                          ขาย ฿{formatThb(it.selling_price, 0)} (ต้นทุน ฿
+                          {formatThb(it.cost_price, 0)})
+                        </td>
+                      </tr>
+                    ))}
+                  {targetType === 'ledger' &&
+                    parsedLedger?.slice(0, 5).map((l) => (
+                      <tr key={l.entry_id} className="border-b border-slate-100">
+                        <td className="p-2 font-mono">{l.entry_id}</td>
+                        <td className="p-2">{l.description || l.category}</td>
+                        <td className="p-2">{l.type}</td>
+                        <td className="p-2 text-right">
+                          ฿{formatThb(l.amount)}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+              {readyCount > 5 && (
+                <div className="p-2 text-center text-slate-500">
+                  ...และอีก {readyCount - 5} รายการ
+                </div>
+              )}
             </div>
           </div>
         )}

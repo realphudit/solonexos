@@ -8,6 +8,7 @@ import type {
   LedgerStatus,
   LedgerType,
 } from '../types/solonexos';
+import { assertSafeDocId } from './documentLifecycle';
 
 export const UTF8_BOM = '\uFEFF';
 
@@ -62,6 +63,19 @@ const VALID_LEDGER_STATUS: ReadonlySet<string> = new Set([
 
 function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+/**
+ * Neutralizes spreadsheet formula injection (e.g., =CMD(), +..., -..., @...)
+ * on non-numeric string cells when exporting CSVs for Excel/Sheets.
+ */
+export function sanitizeCsvCell(value: string | number): string | number {
+  if (typeof value === 'number') return value;
+  const trimmed = value.trimStart();
+  if (/^[=+\-@\t\r]/.test(trimmed) && !/^-?\d+(\.\d+)?$/.test(trimmed)) {
+    return `'${value}`;
+  }
+  return value;
 }
 
 function parseAndValidateCsv(
@@ -121,11 +135,14 @@ export function parseCustomersCsv(rawCsv: string): Customer[] {
   const rows = parseAndValidateCsv(rawCsv, CUSTOMERS_HEADERS, 'customers.csv');
   return rows.map((row, idx) => {
     const lineNo = idx + 2;
-    const customer_id = (row.customer_id ?? '').trim();
+    const customer_id = assertSafeDocId(
+      row.customer_id ?? '',
+      `customers.csv แถว ${lineNo} customer_id`,
+    );
     const name = (row.name ?? '').trim();
     const customer_type = (row.customer_type ?? '').trim();
-    if (!customer_id || !name) {
-      throw new Error(`customers.csv แถวที่ ${lineNo}: customer_id และ name ห้ามว่าง`);
+    if (!name) {
+      throw new Error(`customers.csv แถวที่ ${lineNo}: name ห้ามว่าง`);
     }
     if (!VALID_CUSTOMER_TYPES.has(customer_type)) {
       throw new Error(
@@ -149,11 +166,14 @@ export function parseItemsCsv(rawCsv: string): Item[] {
   const rows = parseAndValidateCsv(rawCsv, ITEMS_HEADERS, 'items.csv');
   return rows.map((row, idx) => {
     const lineNo = idx + 2;
-    const item_id = (row.item_id ?? '').trim();
+    const item_id = assertSafeDocId(
+      row.item_id ?? '',
+      `items.csv แถว ${lineNo} item_id`,
+    );
     const name = (row.name ?? '').trim();
     const item_type = (row.item_type ?? '').trim();
-    if (!item_id || !name) {
-      throw new Error(`items.csv แถวที่ ${lineNo}: item_id และ name ห้ามว่าง`);
+    if (!name) {
+      throw new Error(`items.csv แถวที่ ${lineNo}: name ห้ามว่าง`);
     }
     if (!VALID_ITEM_TYPES.has(item_type)) {
       throw new Error(
@@ -180,15 +200,18 @@ export function parseLedgerCsv(rawCsv: string): LedgerEntry[] {
   const rows = parseAndValidateCsv(rawCsv, LEDGER_HEADERS, 'ledger.csv');
   return rows.map((row, idx) => {
     const lineNo = idx + 2;
-    const entry_id = (row.entry_id ?? '').trim();
+    const entry_id = assertSafeDocId(
+      row.entry_id ?? '',
+      `ledger.csv แถว ${lineNo} entry_id`,
+    );
     const date = (row.date ?? '').trim();
     const type = (row.type ?? '').trim();
     const category = (row.category ?? '').trim();
     const status = (row.status ?? '').trim();
 
-    if (!entry_id || !date || !category) {
+    if (!date || !category) {
       throw new Error(
-        `ledger.csv แถวที่ ${lineNo}: entry_id, date และ category ห้ามว่าง`,
+        `ledger.csv แถวที่ ${lineNo}: date และ category ห้ามว่าง`,
       );
     }
     if (!VALID_LEDGER_TYPES.has(type)) {
@@ -222,10 +245,11 @@ function unparseWithBom(
   fields: readonly string[],
   rows: (string | number)[][],
 ): string {
+  const safeRows = rows.map((row) => row.map((cell) => sanitizeCsvCell(cell)));
   const csvBody = Papa.unparse(
     {
       fields: [...fields],
-      data: rows,
+      data: safeRows,
     },
     { newline: '\r\n' },
   );
@@ -258,7 +282,7 @@ export function exportItemsCsv(items: Item[]): string {
       it.unit,
       it.selling_price.toFixed(2),
       it.cost_price.toFixed(2),
-      it.current_stock,
+      it.opening_stock,
       it.reorder_point,
     ]),
   );

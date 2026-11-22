@@ -1,11 +1,28 @@
 import React, { useEffect, useState } from 'react';
-import { Cloud, KeyRound, LogOut, Save, Sparkles, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Cloud,
+  KeyRound,
+  LogOut,
+  Save,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import {
   getActiveFirebaseConfig,
   type FirebaseWebConfig,
 } from '../services/firebaseClient';
 import type { BusinessMode, DemoCaseKey, ShopSettings } from '../types/solonexos';
+
+const EMPTY_FIREBASE_CONFIG: FirebaseWebConfig = {
+  apiKey: '',
+  authDomain: '',
+  projectId: '',
+  messagingSenderId: '',
+  appId: '',
+};
 
 function extractFirebaseConfigFromSnippet(raw: string): FirebaseWebConfig | null {
   const grab = (key: string): string => {
@@ -46,23 +63,26 @@ export const SettingsPage: React.FC = () => {
 
   const activeCfg = getActiveFirebaseConfig();
   const [fbConfig, setFbConfig] = useState<FirebaseWebConfig>(
-    () =>
-      activeCfg.config ?? {
-        apiKey: '',
-        authDomain: '',
-        projectId: '',
-        messagingSenderId: '',
-        appId: '',
-      },
+    () => activeCfg.config ?? { ...EMPTY_FIREBASE_CONFIG },
   );
   const [snippetInput, setSnippetInput] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [savingShop, setSavingShop] = useState(false);
   const [busyAuth, setBusyAuth] = useState(false);
+  const [confirmSeedCase, setConfirmSeedCase] = useState<DemoCaseKey | null>(
+    null,
+  );
 
   const handleSaveShop = async (e: React.FormEvent) => {
     e.preventDefault();
-    await saveSettings(form);
+    if (savingShop) return;
+    setSavingShop(true);
+    try {
+      await saveSettings(form);
+    } finally {
+      setSavingShop(false);
+    }
   };
 
   const handleParseSnippet = () => {
@@ -74,9 +94,10 @@ export const SettingsPage: React.FC = () => {
       );
       return;
     }
-    setFbConfig(extracted);
-    saveFirebaseWebConfig(extracted);
-    setSnippetInput('');
+    if (saveFirebaseWebConfig(extracted)) {
+      setFbConfig(extracted);
+      setSnippetInput('');
+    }
   };
 
   const handleSaveConfigFields = (e: React.FormEvent) => {
@@ -84,7 +105,13 @@ export const SettingsPage: React.FC = () => {
     saveFirebaseWebConfig(fbConfig);
   };
 
+  const handleResetConfig = () => {
+    resetFirebaseWebConfig();
+    setFbConfig({ ...EMPTY_FIREBASE_CONFIG });
+  };
+
   const handleAuthAction = async (mode: 'signin' | 'signup') => {
+    if (busyAuth) return;
     setBusyAuth(true);
     try {
       if (mode === 'signin') {
@@ -92,22 +119,27 @@ export const SettingsPage: React.FC = () => {
       } else {
         await signUpEmail(email, password);
       }
-    } catch (err) {
-      notify(
-        'error',
-        err instanceof Error ? err.message : 'Firebase Auth ล้มเหลว',
-      );
     } finally {
       setBusyAuth(false);
     }
   };
 
-  const handleSeedCloud = async (key: DemoCaseKey) => {
+  const handleGoogleSignIn = async () => {
+    if (busyAuth) return;
     setBusyAuth(true);
     try {
-      await seedLiveCloudFromCase(key);
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'อัปโหลด Seed ไม่สำเร็จ');
+      await signInGoogle();
+    } finally {
+      setBusyAuth(false);
+    }
+  };
+
+  const handleConfirmSeedCloud = async () => {
+    if (!confirmSeedCase || busyAuth) return;
+    setBusyAuth(true);
+    try {
+      await seedLiveCloudFromCase(confirmSeedCase);
+      setConfirmSeedCase(null);
     } finally {
       setBusyAuth(false);
     }
@@ -212,6 +244,8 @@ export const SettingsPage: React.FC = () => {
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             >
               <option value="0.03">3% (ค่าบริการ/จ้างทำของ)</option>
+              <option value="0.02">2% (ค่าโฆษณา)</option>
+              <option value="0.01">1% (ค่าขนส่ง)</option>
               <option value="0">0% (ค้าปลีก/ไม่มี WHT)</option>
             </select>
           </div>
@@ -244,11 +278,22 @@ export const SettingsPage: React.FC = () => {
 
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-emerald text-white font-semibold hover:bg-emerald-700"
+            disabled={savingShop}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-emerald text-white font-semibold hover:bg-emerald-700 disabled:opacity-50"
           >
-            <Save className="w-4 h-4" /> บันทึกข้อมูลร้านค้า
+            <Save className="w-4 h-4" />
+            {savingShop ? 'กำลังบันทึก...' : 'บันทึกข้อมูลร้านค้า'}
           </button>
         </div>
+
+        {form.vatRegistered && (
+          <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>
+              <strong>คำเตือนด้านกฎหมาย VAT:</strong> SoloNexOS v1.0 ออกแบบมาสำหรับผู้ประกอบการนอกระบบ VAT (ยังไม่มีระบบคำนวณ VAT 7%, ภาษีซื้อ-ขาย ภ.พ.30 หรือใบกำกับภาษีตามมาตรา 86/4 แห่งประมวลรัษฎากร) — หากกิจการจด VAT แล้ว โปรดใช้เอกสารจาก SoloNexOS เป็นเพียงใบแจ้งยอดภายในและออกใบกำกับภาษีจริงผ่านระบบบัญชีที่รองรับ
+            </span>
+          </div>
+        )}
       </form>
 
       {/* Firebase Spark Config & Auth */}
@@ -288,14 +333,14 @@ export const SettingsPage: React.FC = () => {
         <form onSubmit={handleSaveConfigFields} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
           <input
             type="text"
-            placeholder="apiKey"
+            placeholder="apiKey *"
             value={fbConfig.apiKey}
             onChange={(e) => setFbConfig({ ...fbConfig, apiKey: e.target.value })}
             className="rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-[11px]"
           />
           <input
             type="text"
-            placeholder="authDomain"
+            placeholder="authDomain *"
             value={fbConfig.authDomain}
             onChange={(e) =>
               setFbConfig({ ...fbConfig, authDomain: e.target.value })
@@ -304,7 +349,7 @@ export const SettingsPage: React.FC = () => {
           />
           <input
             type="text"
-            placeholder="projectId"
+            placeholder="projectId *"
             value={fbConfig.projectId}
             onChange={(e) =>
               setFbConfig({ ...fbConfig, projectId: e.target.value })
@@ -323,7 +368,7 @@ export const SettingsPage: React.FC = () => {
           <div className="flex gap-1.5">
             <input
               type="text"
-              placeholder="appId"
+              placeholder="appId *"
               value={fbConfig.appId}
               onChange={(e) =>
                 setFbConfig({ ...fbConfig, appId: e.target.value })
@@ -339,7 +384,7 @@ export const SettingsPage: React.FC = () => {
             {activeCfg.source === 'localStorage' && (
               <button
                 type="button"
-                onClick={resetFirebaseWebConfig}
+                onClick={handleResetConfig}
                 className="p-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50"
                 title="ล้าง Config"
               >
@@ -387,12 +432,12 @@ export const SettingsPage: React.FC = () => {
               <div className="pt-2 border-t border-emerald-200 flex flex-wrap items-center gap-2">
                 <Sparkles className="w-4 h-4 text-brand-emerald" />
                 <span className="font-semibold text-emerald-900">
-                  เริ่มต้น Cloud Firestore ด้วยชุดข้อมูลตัวอย่าง:
+                  เริ่มต้น/รีเซ็ต Cloud Firestore ด้วยข้อมูลตัวอย่าง (คำเตือน: ล้างข้อมูลเดิมบน Cloud ทั้งหมด):
                 </span>
                 <button
                   type="button"
                   disabled={busyAuth}
-                  onClick={() => void handleSeedCloud('caseA')}
+                  onClick={() => setConfirmSeedCase('caseA')}
                   className="px-3 py-1.5 rounded-lg bg-brand-navy text-white font-semibold hover:bg-brand-navy-dark disabled:opacity-50"
                 >
                   อัปโหลด Case A (บริการ)
@@ -400,7 +445,7 @@ export const SettingsPage: React.FC = () => {
                 <button
                   type="button"
                   disabled={busyAuth}
-                  onClick={() => void handleSeedCloud('caseB')}
+                  onClick={() => setConfirmSeedCase('caseB')}
                   className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-50"
                 >
                   อัปโหลด Case B (สินค้า/สต็อก)
@@ -411,7 +456,20 @@ export const SettingsPage: React.FC = () => {
             <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 space-y-3">
               <div className="flex items-center gap-2 font-bold text-brand-navy">
                 <KeyRound className="w-4 h-4" />
-                เข้าสู่ระบบ Firebase Authentication (Email/Password หรือ Google)
+                เข้าสู่ระบบ Firebase Authentication
+              </div>
+              <div className="flex flex-wrap gap-2 items-center">
+                <button
+                  type="button"
+                  disabled={busyAuth}
+                  onClick={() => void handleGoogleSignIn()}
+                  className="px-4 py-2 rounded-lg bg-white border border-slate-300 text-slate-800 font-semibold hover:bg-slate-50 shadow-sm disabled:opacity-50"
+                >
+                  {busyAuth ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบด้วย Google (แนะนำ)'}
+                </button>
+                <span className="text-[11px] text-slate-500">
+                  หรือใช้อีเมล/รหัสผ่านด้านล่าง (ต้องเปิด Provider ที่ Firebase Console ก่อน)
+                </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
@@ -434,7 +492,7 @@ export const SettingsPage: React.FC = () => {
                   type="button"
                   disabled={busyAuth}
                   onClick={() => void handleAuthAction('signin')}
-                  className="px-4 py-2 rounded-lg bg-brand-navy text-white font-semibold"
+                  className="px-4 py-2 rounded-lg bg-brand-navy text-white font-semibold disabled:opacity-50"
                 >
                   เข้าสู่ระบบ (Sign In)
                 </button>
@@ -442,17 +500,9 @@ export const SettingsPage: React.FC = () => {
                   type="button"
                   disabled={busyAuth}
                   onClick={() => void handleAuthAction('signup')}
-                  className="px-4 py-2 rounded-lg border border-brand-navy text-brand-navy bg-white font-semibold"
+                  className="px-4 py-2 rounded-lg border border-brand-navy text-brand-navy bg-white font-semibold disabled:opacity-50"
                 >
                   สมัครบัญชีใหม่ (Sign Up)
-                </button>
-                <button
-                  type="button"
-                  disabled={busyAuth}
-                  onClick={() => void signInGoogle()}
-                  className="px-4 py-2 rounded-lg bg-white border border-slate-300 text-slate-800 font-semibold hover:bg-slate-50"
-                >
-                  เข้าสู่ระบบด้วย Google
                 </button>
               </div>
             </div>
@@ -463,6 +513,25 @@ export const SettingsPage: React.FC = () => {
           </p>
         )}
       </section>
+
+      <ConfirmDialog
+        open={confirmSeedCase !== null}
+        title="คำเตือนสำคัญ: ล้างข้อมูล Cloud Firestore ทั้งหมด"
+        message={
+          confirmSeedCase
+            ? `การอัปโหลดข้อมูลตัวอย่าง (${
+                confirmSeedCase === 'caseA' ? 'Case A: บริการ' : 'Case B: ค้าปลีก'
+              }) จะลบข้อมูล ลูกค้า, สินค้า, เอกสาร, สมุดบัญชี และประวัติสต็อก ทั้งหมดในบัญชี users/${
+                authUser?.uid ?? ''
+              } บน Cloud Firestore แล้วเขียนทับด้วยข้อมูลตัวอย่างใหม่ทันที!\n\nหากมีข้อมูลธุรกิจจริงอยู่ ห้ามกดยืนยันเด็ดขาด`
+            : ''
+        }
+        confirmLabel="ยืนยันล้างข้อมูลและอัปโหลด Seed"
+        variant="danger"
+        busy={busyAuth}
+        onCancel={() => setConfirmSeedCase(null)}
+        onConfirm={handleConfirmSeedCloud}
+      />
     </div>
   );
 };

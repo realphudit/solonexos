@@ -16,8 +16,15 @@ import {
   type User,
 } from 'firebase/auth';
 import { computeAlerts } from '../domain/alerts';
-import { calculateDashboardMetrics, getTodayYmd } from '../domain/calculations';
-import { convertQuotationToInvoice, generateNextId } from '../domain/documentLifecycle';
+import {
+  calculateDashboardMetrics,
+  getAvailablePeriods,
+  getTodayYmd,
+} from '../domain/calculations';
+import {
+  convertQuotationToInvoice,
+  generateNextId,
+} from '../domain/documentLifecycle';
 import { createCaseASeed, getSeedDataset } from '../seed';
 import {
   clearRuntimeFirebaseConfig,
@@ -39,6 +46,7 @@ import type {
   Item,
   LedgerEntry,
   NavPage,
+  PeriodFilter,
   ShopSettings,
   SoloNexDataset,
   StockDirection,
@@ -60,12 +68,18 @@ interface SoloNexContextValue {
   storageMode: StorageMode;
   setStorageMode: (mode: StorageMode) => void;
   demoCase: DemoCaseKey;
-  switchDemoCase: (key: DemoCaseKey) => Promise<void>;
+  switchDemoCase: (key: DemoCaseKey) => void;
   dataset: SoloNexDataset;
+  periodFilter: PeriodFilter;
+  setPeriodFilter: (filter: PeriodFilter) => void;
+  availablePeriods: { years: string[]; months: string[] };
   metrics: DashboardMetrics;
   alerts: AlertSummary;
-  loading: boolean;
+  initialLoading: boolean;
+  mutating: boolean;
+  authReady: boolean;
   authUser: User | null;
+  needsLiveAuth: boolean;
   firebaseConfigVersion: number;
   isLiveReady: boolean;
   toast: ToastMessage | null;
@@ -74,39 +88,41 @@ interface SoloNexContextValue {
   printTarget: BusinessDocument | null;
   triggerPrint: (doc: BusinessDocument) => void;
   clearPrintTarget: () => void;
+  refreshFromStorage: () => Promise<void>;
   // Auth & Firebase configuration
-  signInEmail: (email: string, password: string) => Promise<void>;
-  signUpEmail: (email: string, password: string) => Promise<void>;
-  signInGoogle: () => Promise<void>;
+  signInEmail: (email: string, password: string) => Promise<boolean>;
+  signUpEmail: (email: string, password: string) => Promise<boolean>;
+  signInGoogle: () => Promise<boolean>;
   signOutUser: () => Promise<void>;
-  saveFirebaseWebConfig: (cfg: FirebaseWebConfig) => void;
+  saveFirebaseWebConfig: (cfg: FirebaseWebConfig) => boolean;
   resetFirebaseWebConfig: () => void;
-  // CRUD & Business Actions
-  saveSettings: (next: ShopSettings) => Promise<void>;
-  switchBusinessMode: (mode: BusinessMode) => Promise<void>;
-  upsertCustomer: (customer: Customer) => Promise<void>;
-  deleteCustomer: (customerId: string) => Promise<void>;
-  upsertItem: (item: Item) => Promise<void>;
-  deleteItem: (itemId: string) => Promise<void>;
+  // CRUD & Business Actions (return true / entity on success, false / null on handled error)
+  saveSettings: (next: ShopSettings) => Promise<boolean>;
+  switchBusinessMode: (mode: BusinessMode) => Promise<boolean>;
+  upsertCustomer: (customer: Customer) => Promise<boolean>;
+  deleteCustomer: (customerId: string) => Promise<boolean>;
+  upsertItem: (item: Item) => Promise<boolean>;
+  deleteItem: (itemId: string) => Promise<boolean>;
   adjustStock: (
     itemId: string,
     direction: StockDirection,
     qty: number,
     date: string,
     note: string,
-  ) => Promise<void>;
-  saveDraftDocument: (doc: BusinessDocument) => Promise<void>;
-  submitDocument: (docId: string) => Promise<void>;
-  markDocumentPaid: (docId: string, paidDate?: string) => Promise<void>;
-  cancelDocument: (docId: string) => Promise<void>;
-  convertQtToInv: (qtDoc: BusinessDocument) => Promise<BusinessDocument>;
-  addLedgerEntry: (entry: LedgerEntry) => Promise<void>;
-  deleteLedgerEntry: (entryId: string) => Promise<void>;
-  importCustomers: (rows: Customer[]) => Promise<number>;
-  importItems: (rows: Item[]) => Promise<number>;
-  importLedger: (rows: LedgerEntry[]) => Promise<number>;
+  ) => Promise<boolean>;
+  saveDraftDocument: (doc: BusinessDocument) => Promise<boolean>;
+  deleteDraftDocument: (docId: string) => Promise<boolean>;
+  submitDocument: (docId: string) => Promise<boolean>;
+  markDocumentPaid: (docId: string, paidDate?: string) => Promise<boolean>;
+  cancelDocument: (docId: string) => Promise<boolean>;
+  convertQtToInv: (qtDoc: BusinessDocument) => Promise<BusinessDocument | null>;
+  addLedgerEntry: (entry: LedgerEntry) => Promise<boolean>;
+  deleteLedgerEntry: (entryId: string) => Promise<boolean>;
+  importCustomers: (rows: Customer[]) => Promise<number | null>;
+  importItems: (rows: Item[]) => Promise<number | null>;
+  importLedger: (rows: LedgerEntry[]) => Promise<number | null>;
   resetDemoToSeed: () => Promise<void>;
-  seedLiveCloudFromCase: (key: DemoCaseKey) => Promise<void>;
+  seedLiveCloudFromCase: (key: DemoCaseKey) => Promise<boolean>;
 }
 
 const SoloNexContext = createContext<SoloNexContextValue | null>(null);
@@ -123,6 +139,20 @@ function readInitialStorageMode(): StorageMode {
   return saved === 'live' ? 'live' : 'demo';
 }
 
+function upsertById<T>(
+  list: T[],
+  record: T,
+  getId: (item: T) => string,
+  prepend = false,
+): T[] {
+  const id = getId(record);
+  const idx = list.findIndex((item) => getId(item) === id);
+  if (idx >= 0) {
+    return list.map((item, i) => (i === idx ? record : item));
+  }
+  return prepend ? [record, ...list] : [...list, record];
+}
+
 export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -134,69 +164,92 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
   const [dataset, setDataset] = useState<SoloNexDataset>(() =>
     getSeedDataset(readInitialDemoCase()),
   );
-  const [loading, setLoading] = useState<boolean>(true);
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>({
+    type: 'all',
+  });
+  const [initialLoading, setInitialLoading] = useState<boolean>(true);
+  const [mutating, setMutating] = useState<boolean>(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
   const [firebaseConfigVersion, setFirebaseConfigVersion] = useState(0);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [printTarget, setPrintTarget] = useState<BusinessDocument | null>(null);
 
   const notify = useCallback(
     (type: ToastMessage['type'], message: string) => {
-      const id = Date.now();
+      const id = Date.now() + Math.random();
       setToast({ id, type, message });
       window.setTimeout(() => {
         setToast((prev) => (prev && prev.id === id ? null : prev));
-      }, 4500);
+      }, 5000);
     },
     [],
   );
 
   const dismissToast = useCallback(() => setToast(null), []);
 
-  // Listen to Firebase Auth state whenever Firebase config exists
   useEffect(() => {
     const services = getFirebaseServices();
     if (!services) {
       setAuthUser(null);
+      setAuthReady(true);
       return;
     }
+    setAuthReady(false);
     const unsubscribe = onAuthStateChanged(services.auth, (user) => {
       setAuthUser(user);
+      setAuthReady(true);
     });
     return () => unsubscribe();
   }, [firebaseConfigVersion]);
 
-  const activeAdapter: StorageAdapter = useMemo(() => {
+  const services = useMemo(
+    () => getFirebaseServices(),
+    [firebaseConfigVersion],
+  );
+  const isLiveReady = Boolean(storageMode === 'live' && services && authUser);
+  const needsLiveAuth = Boolean(storageMode === 'live' && !isLiveReady);
+
+  const activeAdapter: StorageAdapter | null = useMemo(() => {
     if (storageMode === 'live') {
-      const services = getFirebaseServices();
       if (services && authUser) {
         return new FirestoreAdapter(services.db, authUser.uid);
       }
+      return null;
     }
     return new LocalStorageAdapter(demoCase);
-  }, [storageMode, demoCase, authUser, firebaseConfigVersion]);
+  }, [storageMode, demoCase, services, authUser]);
 
-  const isLiveReady = Boolean(
-    storageMode === 'live' && getFirebaseServices() && authUser,
-  );
-
-  const reload = useCallback(async () => {
-    setLoading(true);
+  const refreshFromStorage = useCallback(async () => {
+    if (storageMode === 'live') {
+      if (!authReady) return;
+      if (!activeAdapter) {
+        setInitialLoading(false);
+        return;
+      }
+    }
+    if (!activeAdapter) {
+      setInitialLoading(false);
+      return;
+    }
+    setInitialLoading(true);
     try {
       const loaded = await activeAdapter.loadAll();
       setDataset(loaded);
+      setPeriodFilter({ type: 'all' });
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลได้';
-      notify('error', msg);
+      notify(
+        'error',
+        err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลได้',
+      );
     } finally {
-      setLoading(false);
+      setInitialLoading(false);
     }
-  }, [activeAdapter, notify]);
+  }, [activeAdapter, authReady, notify, storageMode]);
 
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    void refreshFromStorage();
+  }, [refreshFromStorage]);
 
   const setStorageMode = useCallback(
     (mode: StorageMode) => {
@@ -210,15 +263,25 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           setActivePage('settings');
           return;
         }
+        if (!authUser) {
+          setStorageModeState('live');
+          window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'live');
+          setActivePage('settings');
+          notify(
+            'info',
+            'กำลังเข้าสู่โหมด Live — กรุณาเข้าสู่ระบบ Firebase Auth เพื่อดึงข้อมูลของคุณ',
+          );
+          return;
+        }
       }
       setStorageModeState(mode);
       window.localStorage.setItem(STORAGE_MODE_PREF_KEY, mode);
     },
-    [notify],
+    [authUser, notify],
   );
 
   const switchDemoCase = useCallback(
-    async (key: DemoCaseKey) => {
+    (key: DemoCaseKey) => {
       setStorageModeState('demo');
       window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'demo');
       setDemoCase(key);
@@ -233,26 +296,53 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     [notify],
   );
 
-  const runAction = useCallback(
-    async (fn: () => Promise<void>, successMessage?: string) => {
+  const requireAdapter = useCallback((): StorageAdapter => {
+    if (!activeAdapter) {
+      setActivePage('settings');
+      throw new Error(
+        'คุณอยู่ใน Live Mode แต่ยังไม่ได้เข้าสู่ระบบ Firebase — กรุณา Sign-In ที่หน้า Settings ก่อนบันทึกข้อมูล',
+      );
+    }
+    return activeAdapter;
+  }, [activeAdapter]);
+
+  const runMutation = useCallback(
+    async <T,>(
+      fn: (adapter: StorageAdapter) => Promise<T>,
+      onSuccessPatch: (result: T, prev: SoloNexDataset) => SoloNexDataset,
+      successMessage?: string,
+    ): Promise<T | null> => {
+      setMutating(true);
       try {
-        await fn();
-        await reload();
+        const adapter = requireAdapter();
+        const result = await fn(adapter);
+        setDataset((prev) => onSuccessPatch(result, prev));
         if (successMessage) notify('success', successMessage);
+        return result;
       } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : 'เกิดข้อผิดพลาดระหว่างบันทึกข้อมูล';
-        notify('error', msg);
-        throw err;
+        notify(
+          'error',
+          err instanceof Error
+            ? err.message
+            : 'เกิดข้อผิดพลาดระหว่างบันทึกข้อมูล',
+        );
+        return null;
+      } finally {
+        setMutating(false);
       }
     },
-    [reload, notify],
+    [notify, requireAdapter],
   );
 
   const asOfDate =
     storageMode === 'demo' && dataset.settings.demoAsOfDate
       ? dataset.settings.demoAsOfDate
       : getTodayYmd();
+
+  const availablePeriods = useMemo(
+    () => getAvailablePeriods(dataset.documents, dataset.ledger),
+    [dataset.documents, dataset.ledger],
+  );
 
   const metrics = useMemo(
     () =>
@@ -261,29 +351,54 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
         dataset.ledger,
         dataset.settings.businessMode,
         asOfDate,
+        periodFilter,
       ),
-    [dataset.documents, dataset.ledger, dataset.settings.businessMode, asOfDate],
+    [
+      dataset.documents,
+      dataset.ledger,
+      dataset.settings.businessMode,
+      asOfDate,
+      periodFilter,
+    ],
   );
 
   const alerts = useMemo(
-    () => computeAlerts(dataset.documents, dataset.items, asOfDate),
-    [dataset.documents, dataset.items, asOfDate],
+    () =>
+      computeAlerts(
+        dataset.documents,
+        dataset.items,
+        asOfDate,
+        dataset.settings.businessMode,
+      ),
+    [dataset.documents, dataset.items, asOfDate, dataset.settings.businessMode],
   );
 
   const triggerPrint = useCallback((doc: BusinessDocument) => {
     setPrintTarget(doc);
     window.setTimeout(() => {
       window.print();
-    }, 80);
+    }, 120);
   }, []);
 
   const clearPrintTarget = useCallback(() => setPrintTarget(null), []);
 
   const saveFirebaseWebConfig = useCallback(
-    (cfg: FirebaseWebConfig) => {
-      saveRuntimeFirebaseConfig(cfg);
-      setFirebaseConfigVersion((v) => v + 1);
-      notify('success', 'บันทึก Firebase Web Config เรียบร้อย กรุณาเข้าสู่ระบบเพื่อใช้งาน Live Cloud');
+    (cfg: FirebaseWebConfig): boolean => {
+      try {
+        saveRuntimeFirebaseConfig(cfg);
+        setFirebaseConfigVersion((v) => v + 1);
+        notify(
+          'success',
+          'บันทึก Firebase Web Config เรียบร้อย กรุณาเข้าสู่ระบบเพื่อใช้งาน Live Cloud',
+        );
+        return true;
+      } catch (err) {
+        notify(
+          'error',
+          err instanceof Error ? err.message : 'Firebase Config ไม่ถูกต้อง',
+        );
+        return false;
+      }
     },
     [notify],
   );
@@ -297,53 +412,72 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [notify]);
 
   const signInEmail = useCallback(
-    async (email: string, password: string) => {
-      const services = getFirebaseServices();
-      if (!services) {
-        throw new Error('ยังไม่ได้ตั้งค่า Firebase Web Config');
+    async (email: string, password: string): Promise<boolean> => {
+      try {
+        const s = getFirebaseServices();
+        if (!s) throw new Error('ยังไม่ได้ตั้งค่า Firebase Web Config');
+        await signInWithEmailAndPassword(s.auth, email.trim(), password);
+        setStorageModeState('live');
+        window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'live');
+        notify('success', 'เข้าสู่ระบบ Firebase Auth สำเร็จ — เชื่อมต่อ Live Mode แล้ว');
+        return true;
+      } catch (err) {
+        notify(
+          'error',
+          err instanceof Error ? err.message : 'เข้าสู่ระบบไม่สำเร็จ',
+        );
+        return false;
       }
-      await signInWithEmailAndPassword(services.auth, email.trim(), password);
-      setStorageModeState('live');
-      window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'live');
-      notify('success', 'เข้าสู่ระบบ Firebase Auth สำเร็จ — เชื่อมต่อ Live Mode แล้ว');
     },
     [notify],
   );
 
   const signUpEmail = useCallback(
-    async (email: string, password: string) => {
-      const services = getFirebaseServices();
-      if (!services) {
-        throw new Error('ยังไม่ได้ตั้งค่า Firebase Web Config');
+    async (email: string, password: string): Promise<boolean> => {
+      try {
+        const s = getFirebaseServices();
+        if (!s) throw new Error('ยังไม่ได้ตั้งค่า Firebase Web Config');
+        await createUserWithEmailAndPassword(s.auth, email.trim(), password);
+        setStorageModeState('live');
+        window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'live');
+        notify('success', 'สร้างบัญชี Firebase Auth สำเร็จ — พร้อมใช้งาน Live Mode');
+        return true;
+      } catch (err) {
+        notify(
+          'error',
+          err instanceof Error ? err.message : 'สมัครบัญชีไม่สำเร็จ',
+        );
+        return false;
       }
-      await createUserWithEmailAndPassword(
-        services.auth,
-        email.trim(),
-        password,
-      );
-      setStorageModeState('live');
-      window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'live');
-      notify('success', 'สร้างบัญชี Firebase Auth สำเร็จ — พร้อมใช้งาน Live Mode');
     },
     [notify],
   );
 
-  const signInGoogle = useCallback(async () => {
-    const services = getFirebaseServices();
-    if (!services) {
-      throw new Error('ยังไม่ได้ตั้งค่า Firebase Web Config');
+  const signInGoogle = useCallback(async (): Promise<boolean> => {
+    try {
+      const s = getFirebaseServices();
+      if (!s) throw new Error('ยังไม่ได้ตั้งค่า Firebase Web Config');
+      const provider = new GoogleAuthProvider();
+      await signInWithPopup(s.auth, provider);
+      setStorageModeState('live');
+      window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'live');
+      notify('success', 'เข้าสู่ระบบด้วย Google สำเร็จ — เชื่อมต่อ Live Mode แล้ว');
+      return true;
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'เข้าสู่ระบบด้วย Google ไม่สำเร็จ',
+      );
+      return false;
     }
-    const provider = new GoogleAuthProvider();
-    await signInWithPopup(services.auth, provider);
-    setStorageModeState('live');
-    window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'live');
-    notify('success', 'เข้าสู่ระบบด้วย Google สำเร็จ — เชื่อมต่อ Live Mode แล้ว');
   }, [notify]);
 
   const signOutUser = useCallback(async () => {
-    const services = getFirebaseServices();
-    if (services) {
-      await signOut(services.auth);
+    const s = getFirebaseServices();
+    if (s) {
+      await signOut(s.auth);
     }
     setStorageModeState('demo');
     window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'demo');
@@ -351,60 +485,94 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [notify]);
 
   const saveSettings = useCallback(
-    async (next: ShopSettings) => {
-      await runAction(async () => {
-        await activeAdapter.saveSettings(next);
-      }, 'บันทึกการตั้งค่าร้านค้าเรียบร้อย');
+    async (next: ShopSettings): Promise<boolean> => {
+      const saved = await runMutation(
+        (adapter) => adapter.saveSettings(next),
+        (settings, prev) => ({ ...prev, settings }),
+        'บันทึกการตั้งค่าร้านค้าเรียบร้อย',
+      );
+      return saved !== null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const switchBusinessMode = useCallback(
-    async (mode: BusinessMode) => {
-      await runAction(async () => {
-        await activeAdapter.saveSettings({
-          ...dataset.settings,
-          businessMode: mode,
-        });
-      }, `สลับโหมดธุรกิจเป็น ${mode === 'service' ? 'งานบริการ (Service)' : 'ขายสินค้า/สต็อก (Retail)'}`);
+    async (mode: BusinessMode): Promise<boolean> => {
+      const saved = await runMutation(
+        (adapter) =>
+          adapter.saveSettings({ ...dataset.settings, businessMode: mode }),
+        (settings, prev) => ({ ...prev, settings }),
+        `สลับโหมดธุรกิจเป็น ${mode === 'service' ? 'งานบริการ (Service)' : 'ขายสินค้า/สต็อก (Retail)'}`,
+      );
+      return saved !== null;
     },
-    [activeAdapter, dataset.settings, runAction],
+    [dataset.settings, runMutation],
   );
 
   const upsertCustomer = useCallback(
-    async (customer: Customer) => {
-      await runAction(async () => {
-        await activeAdapter.upsertCustomer(customer);
-      }, `บันทึกข้อมูลลูกค้า ${customer.name} แล้ว`);
+    async (customer: Customer): Promise<boolean> => {
+      const saved = await runMutation(
+        (adapter) => adapter.upsertCustomer(customer),
+        (c, prev) => ({
+          ...prev,
+          customers: upsertById(prev.customers, c, (x) => x.customer_id),
+        }),
+        `บันทึกข้อมูลลูกค้า ${customer.name} แล้ว`,
+      );
+      return saved !== null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const deleteCustomer = useCallback(
-    async (customerId: string) => {
-      await runAction(async () => {
-        await activeAdapter.deleteCustomer(customerId);
-      }, `ลบลูกค้า ${customerId} แล้ว`);
+    async (customerId: string): Promise<boolean> => {
+      const res = await runMutation(
+        async (adapter) => {
+          await adapter.deleteCustomer(customerId);
+          return customerId;
+        },
+        (id, prev) => ({
+          ...prev,
+          customers: prev.customers.filter((c) => c.customer_id !== id),
+        }),
+        `ลบลูกค้า ${customerId} แล้ว`,
+      );
+      return res !== null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const upsertItem = useCallback(
-    async (item: Item) => {
-      await runAction(async () => {
-        await activeAdapter.upsertItem(item);
-      }, `บันทึกรายการ ${item.name} แล้ว`);
+    async (item: Item): Promise<boolean> => {
+      const saved = await runMutation(
+        (adapter) => adapter.upsertItem(item),
+        (it, prev) => ({
+          ...prev,
+          items: upsertById(prev.items, it, (x) => x.item_id),
+        }),
+        `บันทึกรายการ ${item.name} แล้ว`,
+      );
+      return saved !== null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const deleteItem = useCallback(
-    async (itemId: string) => {
-      await runAction(async () => {
-        await activeAdapter.deleteItem(itemId);
-      }, `ลบรายการ ${itemId} แล้ว`);
+    async (itemId: string): Promise<boolean> => {
+      const res = await runMutation(
+        async (adapter) => {
+          await adapter.deleteItem(itemId);
+          return itemId;
+        },
+        (id, prev) => ({
+          ...prev,
+          items: prev.items.filter((it) => it.item_id !== id),
+        }),
+        `ลบรายการ ${itemId} แล้ว`,
+      );
+      return res !== null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const adjustStock = useCallback(
@@ -414,52 +582,138 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
       qty: number,
       date: string,
       note: string,
-    ) => {
-      await runAction(async () => {
-        await activeAdapter.adjustStock(itemId, direction, qty, date, note);
-      }, `บันทึกปรับสต็อก (${direction}) ${qty} หน่วยเรียบร้อย`);
+    ): Promise<boolean> => {
+      const plan = await runMutation(
+        (adapter) => adapter.adjustStock(itemId, direction, qty, date, note),
+        (p, prev) => ({
+          ...prev,
+          items: upsertById(prev.items, p.updatedItem, (x) => x.item_id),
+          stockLedger: [...prev.stockLedger, p.stockMove],
+        }),
+        `บันทึกปรับสต็อก (${direction}) ${qty} หน่วยเรียบร้อย`,
+      );
+      return plan !== null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const saveDraftDocument = useCallback(
-    async (doc: BusinessDocument) => {
-      await runAction(async () => {
-        await activeAdapter.saveDraftDocument(doc);
-      }, `บันทึกฉบับร่าง ${doc.doc_id} เรียบร้อย`);
+    async (doc: BusinessDocument): Promise<boolean> => {
+      const saved = await runMutation(
+        (adapter) => adapter.saveDraftDocument(doc),
+        (d, prev) => ({
+          ...prev,
+          documents: upsertById(prev.documents, d, (x) => x.doc_id, true),
+        }),
+        `บันทึกฉบับร่าง ${doc.doc_id} เรียบร้อย`,
+      );
+      return saved !== null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
+  );
+
+  const deleteDraftDocument = useCallback(
+    async (docId: string): Promise<boolean> => {
+      const res = await runMutation(
+        async (adapter) => {
+          await adapter.deleteDraftDocument(docId);
+          return docId;
+        },
+        (id, prev) => ({
+          ...prev,
+          documents: prev.documents.filter((d) => d.doc_id !== id),
+        }),
+        `ลบฉบับร่าง ${docId} แล้ว`,
+      );
+      return res !== null;
+    },
+    [runMutation],
   );
 
   const submitDocument = useCallback(
-    async (docId: string) => {
-      await runAction(async () => {
-        await activeAdapter.submitDocument(docId);
-      }, `ยืนยันเอกสาร ${docId} (Submit) สำเร็จ`);
+    async (docId: string): Promise<boolean> => {
+      const plan = await runMutation(
+        (adapter) => adapter.submitDocument(docId),
+        (p, prev) => {
+          const itemUpdates = new Map(
+            p.updatedItems.map((it) => [it.item_id, it]),
+          );
+          return {
+            ...prev,
+            items: prev.items.map((it) => itemUpdates.get(it.item_id) ?? it),
+            documents: prev.documents.map((d) =>
+              d.doc_id === docId ? p.updatedDoc : d,
+            ),
+            ledger: p.ledgerEntry
+              ? [p.ledgerEntry, ...prev.ledger]
+              : prev.ledger,
+            stockLedger: [...prev.stockLedger, ...p.stockMoves],
+          };
+        },
+        `ยืนยันเอกสาร ${docId} (Submit) สำเร็จ`,
+      );
+      return plan !== null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const markDocumentPaid = useCallback(
-    async (docId: string, paidDate = getTodayYmd()) => {
-      await runAction(async () => {
-        await activeAdapter.markDocumentPaid(docId, paidDate);
-      }, `บันทึกรับชำระเงิน ${docId} เรียบร้อย`);
+    async (docId: string, paidDate = getTodayYmd()): Promise<boolean> => {
+      const plan = await runMutation(
+        (adapter) => adapter.markDocumentPaid(docId, paidDate),
+        (p, prev) => {
+          const ledgerUpdates = new Map(
+            p.updatedLedgerEntries.map((l) => [l.entry_id, l]),
+          );
+          return {
+            ...prev,
+            documents: prev.documents.map((d) =>
+              d.doc_id === docId ? p.updatedDoc : d,
+            ),
+            ledger: prev.ledger.map(
+              (l) => ledgerUpdates.get(l.entry_id) ?? l,
+            ),
+          };
+        },
+        `บันทึกรับชำระเงิน ${docId} เรียบร้อย`,
+      );
+      return plan !== null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const cancelDocument = useCallback(
-    async (docId: string) => {
-      await runAction(async () => {
-        await activeAdapter.cancelDocument(docId, getTodayYmd());
-      }, `ยกเลิกเอกสาร ${docId} (และคืนสต็อกถ้ามี) เรียบร้อย`);
+    async (docId: string): Promise<boolean> => {
+      const cancelDate =
+        storageMode === 'demo' && dataset.settings.demoAsOfDate
+          ? dataset.settings.demoAsOfDate
+          : getTodayYmd();
+      const plan = await runMutation(
+        (adapter) => adapter.cancelDocument(docId, cancelDate),
+        (p, prev) => {
+          const restoredMap = new Map(
+            p.restoredItems.map((it) => [it.item_id, it]),
+          );
+          const reversedSet = new Set(p.reversedLedgerIds);
+          return {
+            ...prev,
+            items: prev.items.map((it) => restoredMap.get(it.item_id) ?? it),
+            documents: prev.documents.map((d) =>
+              d.doc_id === docId ? p.updatedDoc : d,
+            ),
+            ledger: prev.ledger.filter((l) => !reversedSet.has(l.entry_id)),
+            stockLedger: [...prev.stockLedger, ...p.compensatingStockMoves],
+          };
+        },
+        `ยกเลิกเอกสาร ${docId} (และคืนสต็อกถ้ามี) เรียบร้อย`,
+      );
+      return plan !== null;
     },
-    [activeAdapter, runAction],
+    [dataset.settings.demoAsOfDate, runMutation, storageMode],
   );
 
   const convertQtToInv = useCallback(
-    async (qtDoc: BusinessDocument): Promise<BusinessDocument> => {
+    async (qtDoc: BusinessDocument): Promise<BusinessDocument | null> => {
       const prefix =
         dataset.settings.businessMode === 'retail' ? 'ORD-' : 'INV-';
       const nextInvId = generateNextId(
@@ -471,70 +725,104 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           ? dataset.settings.demoAsOfDate
           : getTodayYmd();
       const draftInv = convertQuotationToInvoice(qtDoc, nextInvId, issueDate);
-      await runAction(async () => {
-        await activeAdapter.saveDraftDocument(draftInv);
-      }, `แปลง ${qtDoc.doc_id} → ฉบับร่าง ${draftInv.doc_id} สำเร็จ`);
-      return draftInv;
+      const saved = await runMutation(
+        (adapter) => adapter.saveDraftDocument(draftInv),
+        (d, prev) => ({
+          ...prev,
+          documents: upsertById(prev.documents, d, (x) => x.doc_id, true),
+        }),
+        `แปลง ${qtDoc.doc_id} → ฉบับร่าง ${draftInv.doc_id} สำเร็จ`,
+      );
+      return saved;
     },
     [
-      activeAdapter,
       dataset.documents,
       dataset.settings.businessMode,
       dataset.settings.demoAsOfDate,
-      runAction,
+      runMutation,
       storageMode,
     ],
   );
 
   const addLedgerEntry = useCallback(
-    async (entry: LedgerEntry) => {
-      await runAction(async () => {
-        await activeAdapter.addLedgerEntry(entry);
-      }, `บันทึกรายการบัญชี ${entry.entry_id} เรียบร้อย`);
+    async (entry: LedgerEntry): Promise<boolean> => {
+      const saved = await runMutation(
+        (adapter) => adapter.addLedgerEntry(entry),
+        (e, prev) => ({
+          ...prev,
+          ledger: upsertById(prev.ledger, e, (x) => x.entry_id, true),
+        }),
+        `บันทึกรายการบัญชี ${entry.entry_id} เรียบร้อย`,
+      );
+      return saved !== null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const deleteLedgerEntry = useCallback(
-    async (entryId: string) => {
-      await runAction(async () => {
-        await activeAdapter.deleteLedgerEntry(entryId);
-      }, `ลบรายการบัญชี ${entryId} แล้ว`);
+    async (entryId: string): Promise<boolean> => {
+      const res = await runMutation(
+        async (adapter) => {
+          await adapter.deleteLedgerEntry(entryId);
+          return entryId;
+        },
+        (id, prev) => ({
+          ...prev,
+          ledger: prev.ledger.filter((e) => e.entry_id !== id),
+        }),
+        `ลบรายการบัญชี ${entryId} แล้ว`,
+      );
+      return res !== null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const importCustomers = useCallback(
-    async (rows: Customer[]) => {
-      let count = 0;
-      await runAction(async () => {
-        count = await activeAdapter.importCustomers(rows);
-      }, `นำเข้าข้อมูลลูกค้า ${rows.length} รายการสำเร็จ`);
-      return count;
+    async (rows: Customer[]): Promise<number | null> => {
+      const imported = await runMutation(
+        (adapter) => adapter.importCustomers(rows),
+        (upserted, prev) => {
+          const map = new Map(prev.customers.map((c) => [c.customer_id, c]));
+          for (const c of upserted) map.set(c.customer_id, c);
+          return { ...prev, customers: Array.from(map.values()) };
+        },
+        `นำเข้าข้อมูลลูกค้า ${rows.length} รายการสำเร็จ`,
+      );
+      return imported ? imported.length : null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const importItems = useCallback(
-    async (rows: Item[]) => {
-      let count = 0;
-      await runAction(async () => {
-        count = await activeAdapter.importItems(rows);
-      }, `นำเข้าข้อมูลสินค้า/บริการ ${rows.length} รายการสำเร็จ`);
-      return count;
+    async (rows: Item[]): Promise<number | null> => {
+      const imported = await runMutation(
+        (adapter) => adapter.importItems(rows),
+        (upserted, prev) => {
+          const map = new Map(prev.items.map((it) => [it.item_id, it]));
+          for (const it of upserted) map.set(it.item_id, it);
+          return { ...prev, items: Array.from(map.values()) };
+        },
+        `นำเข้าสินค้า/บริการ ${rows.length} รายการ (คงสต็อกเดิมของ SKU เดิมไว้อย่างปลอดภัย)`,
+      );
+      return imported ? imported.length : null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const importLedger = useCallback(
-    async (rows: LedgerEntry[]) => {
-      let count = 0;
-      await runAction(async () => {
-        count = await activeAdapter.importLedger(rows);
-      }, `นำเข้ารายการบัญชี ${rows.length} รายการสำเร็จ`);
-      return count;
+    async (rows: LedgerEntry[]): Promise<number | null> => {
+      const imported = await runMutation(
+        (adapter) => adapter.importLedger(rows),
+        (upserted, prev) => {
+          const map = new Map(prev.ledger.map((e) => [e.entry_id, e]));
+          for (const e of upserted) map.set(e.entry_id, e);
+          return { ...prev, ledger: Array.from(map.values()) };
+        },
+        `นำเข้ารายการบัญชี ${rows.length} รายการสำเร็จ`,
+      );
+      return imported ? imported.length : null;
     },
-    [activeAdapter, runAction],
+    [runMutation],
   );
 
   const resetDemoToSeed = useCallback(async () => {
@@ -543,31 +831,52 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     await adapter.replaceWithSeed(seed);
     setStorageModeState('demo');
     window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'demo');
-    await reload();
+    setDataset(seed);
+    setPeriodFilter({ type: 'all' });
     notify('success', 'รีเซ็ตข้อมูลจำลองกลับเป็นค่าเริ่มต้นตรงตามคู่มือแล้ว');
-  }, [demoCase, reload, notify]);
+  }, [demoCase, notify]);
 
   const seedLiveCloudFromCase = useCallback(
-    async (key: DemoCaseKey) => {
-      const services = getFirebaseServices();
-      if (!services || !authUser) {
-        throw new Error('กรุณาเชื่อมต่อและเข้าสู่ระบบ Firebase ก่อนอัปโหลด Seed');
+    async (key: DemoCaseKey): Promise<boolean> => {
+      const s = getFirebaseServices();
+      if (!s || !authUser) {
+        notify('error', 'กรุณาเชื่อมต่อและเข้าสู่ระบบ Firebase ก่อนอัปโหลด Seed');
+        return false;
       }
-      const adapter = new FirestoreAdapter(services.db, authUser.uid);
-      const seed = getSeedDataset(key);
-      // Clear demoAsOfDate so live business tracks real dates (or allow toggle)
-      const liveSeed: SoloNexDataset = {
-        ...seed,
-        settings: {
-          ...seed.settings,
-          updatedAt: new Date().toISOString(),
-        },
-      };
-      await runAction(async () => {
+      setMutating(true);
+      try {
+        const adapter = new FirestoreAdapter(s.db, authUser.uid);
+        const seed = getSeedDataset(key);
+        // Strip demoAsOfDate so Live Cloud always uses today's real Bangkok date
+        const { demoAsOfDate: _omit, ...liveBaseSettings } = seed.settings;
+        const liveSeed: SoloNexDataset = {
+          ...seed,
+          settings: {
+            ...liveBaseSettings,
+            updatedAt: new Date().toISOString(),
+          },
+        };
         await adapter.replaceWithSeed(liveSeed);
-      }, `อัปโหลดข้อมูลตัวอย่าง ${key === 'caseA' ? 'Case A' : 'Case B'} ขึ้น Cloud Firestore สำเร็จ`);
+        setStorageModeState('live');
+        window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'live');
+        setDataset(liveSeed);
+        setPeriodFilter({ type: 'all' });
+        notify(
+          'success',
+          `อัปโหลดข้อมูลตัวอย่าง ${key === 'caseA' ? 'Case A' : 'Case B'} ขึ้น Cloud Firestore สำเร็จ`,
+        );
+        return true;
+      } catch (err) {
+        notify(
+          'error',
+          err instanceof Error ? err.message : 'อัปโหลด Seed ไม่สำเร็จ',
+        );
+        return false;
+      } finally {
+        setMutating(false);
+      }
     },
-    [authUser, runAction],
+    [authUser, notify],
   );
 
   const value: SoloNexContextValue = {
@@ -578,10 +887,16 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     demoCase,
     switchDemoCase,
     dataset: dataset ?? createCaseASeed(),
+    periodFilter,
+    setPeriodFilter,
+    availablePeriods,
     metrics,
     alerts,
-    loading,
+    initialLoading,
+    mutating,
+    authReady,
     authUser,
+    needsLiveAuth,
     firebaseConfigVersion,
     isLiveReady,
     toast,
@@ -590,6 +905,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     printTarget,
     triggerPrint,
     clearPrintTarget,
+    refreshFromStorage,
     signInEmail,
     signUpEmail,
     signInGoogle,
@@ -604,6 +920,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     deleteItem,
     adjustStock,
     saveDraftDocument,
+    deleteDraftDocument,
     submitDocument,
     markDocumentPaid,
     cancelDocument,

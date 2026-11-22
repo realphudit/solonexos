@@ -30,9 +30,16 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
       : doc.status === 'Paid'
         ? 'ใบแจ้งหนี้ / ใบเสร็จรับเงิน (INVOICE / RECEIPT)'
         : 'ใบแจ้งหนี้ / ใบวางบิล (SALES INVOICE)';
+  const whtPctLabel = Number((doc.wht_rate * 100).toFixed(2));
 
   return (
     <div className="print-only text-slate-900 text-sm leading-relaxed p-2">
+      {doc.status === 'Draft' && (
+        <div className="mb-3 px-3 py-1.5 rounded border-2 border-dashed border-amber-500 bg-amber-50 text-amber-900 text-xs font-bold text-center">
+          DRAFT — เอกสารฉบับร่าง (ยังไม่ยืนยันทางบัญชีและยังไม่อ้างอิงการรับชำระเงิน)
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex justify-between items-start border-b-2 border-brand-navy pb-4">
         <div>
@@ -47,7 +54,7 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
           <p className="text-xs text-slate-600">
             สถานะภาษีมูลค่าเพิ่ม:{' '}
             {settings.vatRegistered
-              ? 'จดทะเบียน VAT 7%'
+              ? 'ผู้ประกอบการจดทะเบียน VAT (ใบแจ้งยอดเบื้องต้น — ไม่ใช่ใบกำกับภาษีตาม ม.86/4)'
               : 'ผู้ประกอบการนอกระบบ VAT (ไม่รวม VAT 7%)'}
           </p>
         </div>
@@ -121,12 +128,17 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
       </table>
 
       {/* Summary & Thai BahtText */}
-      <div className="mt-4 flex justify-between items-start gap-6">
+      <div className="mt-4 flex justify-between items-start gap-6 break-inside-avoid">
         <div className="flex-1 p-3 rounded border border-slate-300 text-xs">
-          <div className="text-slate-500">จำนวนเงินตัวอักษร (ยอดสุทธิ):</div>
+          <div className="text-slate-500">จำนวนเงินตัวอักษร (มูลค่ารวมก่อนหัก ณ ที่จ่าย):</div>
           <div className="font-bold text-slate-900 text-sm mt-1">
-            ({toThaiBahtText(doc.net_receivable)})
+            ({toThaiBahtText(doc.gross_amount)})
           </div>
+          {doc.wht_amount > 0 && (
+            <div className="text-[11px] text-amber-800 mt-1">
+              ยอดโอนสุทธิหลังหัก ณ ที่จ่าย: ({toThaiBahtText(doc.net_receivable)})
+            </div>
+          )}
           {doc.notes && (
             <div className="mt-2 text-slate-600">หมายเหตุเอกสาร: {doc.notes}</div>
           )}
@@ -143,7 +155,7 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
             {doc.wht_amount > 0 && (
               <tr className="border-b border-slate-200 text-amber-800">
                 <td className="py-1.5">
-                  หักภาษี ณ ที่จ่าย ({(doc.wht_rate * 100).toFixed(0)}%)
+                  หักภาษี ณ ที่จ่าย ({whtPctLabel}%)
                 </td>
                 <td className="py-1.5 text-right font-semibold">
                   -฿{formatThb(doc.wht_amount)}
@@ -159,7 +171,7 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
       </div>
 
       {/* Signatures */}
-      <div className="mt-10 grid grid-cols-2 gap-12 text-center text-xs">
+      <div className="mt-10 grid grid-cols-2 gap-12 text-center text-xs break-inside-avoid">
         <div className="pt-8 border-t border-slate-400">
           <div>ผู้เสนอราคา / ผู้รับเงิน ({settings.ownerName || settings.shopName})</div>
           <div className="text-slate-500 mt-1">วันที่ ........../........../..........</div>
@@ -171,7 +183,7 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
       </div>
 
       {/* Mandatory Human-in-the-Loop Legal Disclaimer */}
-      <div className="mt-8 pt-3 border-t border-slate-300 text-[10px] text-slate-600">
+      <div className="mt-8 pt-3 border-t border-slate-300 text-[10px] text-slate-600 break-inside-avoid">
         {MANDATORY_DISCLAIMER_TEXT}
       </div>
     </div>

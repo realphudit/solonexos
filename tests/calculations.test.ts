@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createCaseASeed, createCaseBSeed } from '../src/seed';
 import { calculateDashboardMetrics } from '../src/domain/calculations';
 import { computeAlerts } from '../src/domain/alerts';
+import type { BusinessDocument, LedgerEntry } from '../src/types/solonexos';
 
 describe('Case A: KKN Solo Studio (Service Mode) Reconciliation', () => {
   const caseA = createCaseASeed();
@@ -15,6 +16,7 @@ describe('Case A: KKN Solo Studio (Service Mode) Reconciliation', () => {
     caseA.documents,
     caseA.items,
     caseA.settings.demoAsOfDate,
+    caseA.settings.businessMode,
   );
 
   it('reconciles exact recognized counts & excludes Draft INV-A2701-12', () => {
@@ -65,6 +67,7 @@ describe('Case B: Isan Craft & Snack (Retail Mode) Reconciliation', () => {
     caseB.documents,
     caseB.items,
     caseB.settings.demoAsOfDate,
+    caseB.settings.businessMode,
   );
 
   it('reconciles exact 5-Layer E-Commerce P&L and VAT 1.8M proximity', () => {
@@ -86,33 +89,46 @@ describe('Case B: Isan Craft & Snack (Retail Mode) Reconciliation', () => {
     expect(metrics.vatAlertLevel).toBe('warning');
   });
 
-  it('excludes synthetic CSV summary DED-/COGS- rows so OpEx stays 20,000', () => {
-    const withSynthetic = [
+  it('excludes synthetic CSV summary DED-/COGS-/SUM- rows so OpEx stays 20,000', () => {
+    const withSynthetic: LedgerEntry[] = [
       ...caseB.ledger,
       {
         entry_id: 'LED-B2701-DED-01',
         date: '2027-01-31',
-        type: 'EXPENSE' as const,
+        type: 'EXPENSE',
         category: 'ค่าธรรมเนียมแพลตฟอร์ม (GP Fee)',
         doc_ref: 'DED-B2701-GP',
         customer_id: '',
         description: 'Summary GP Fee',
         amount: 6618,
         wht_amount: 0,
-        status: 'Paid' as const,
+        status: 'Paid',
         note: '',
       },
       {
-        entry_id: 'LED-B2701-COGS-01',
+        entry_id: 'LED-B2701-SUM-01',
         date: '2027-01-31',
-        type: 'EXPENSE' as const,
+        type: 'EXPENSE',
         category: 'ต้นทุนสินค้าที่ขาย (COGS)',
-        doc_ref: 'COGS-B2701',
+        doc_ref: 'SUM-B2701-COGS',
         customer_id: '',
-        description: 'Summary COGS',
+        description: 'Classroom Lite Summary COGS',
         amount: 66930,
         wht_amount: 0,
-        status: 'Paid' as const,
+        status: 'Paid',
+        note: '',
+      },
+      {
+        entry_id: 'EXP-DED-ORD-B2701-01',
+        date: '2027-01-02',
+        type: 'EXPENSE',
+        category: 'ค่าธรรมเนียม/ขนส่ง/แอดออเดอร์',
+        doc_ref: 'ORD-B2701-01',
+        customer_id: '',
+        description: 'Per-order deduction created by Classroom Lite',
+        amount: 2864,
+        wht_amount: 0,
+        status: 'Paid',
         note: '',
       },
     ];
@@ -138,5 +154,137 @@ describe('Case B: Isan Craft & Snack (Retail Mode) Reconciliation', () => {
     expect(alerts.negativeMarginOrders[0].net_contribution).toBe(-780);
     expect(alerts.negativeMarginOrders[1].net_contribution).toBe(-670);
     expect(alerts.overdueInvoices).toHaveLength(0);
+  });
+});
+
+describe('Sprint P0 Regression: Period Filter, Multi-Year VAT, Standalone CSV Income & Due-Date Overdue', () => {
+  it('counts standalone CSV-imported ledger INCOME on Dashboard when documents is empty [B7]', () => {
+    const caseA = createCaseASeed();
+    const metrics = calculateDashboardMetrics(
+      [],
+      caseA.ledger,
+      'service',
+      '2027-01-31',
+    );
+    expect(metrics.recognizedInvoiceCount).toBe(11);
+    expect(metrics.recognizedRevenue).toBe(118500);
+    expect(metrics.whtTotalRecognized).toBe(3060);
+    expect(metrics.cashNetReceived).toBe(82945);
+    expect(metrics.accountsReceivableGross).toBe(33500);
+    expect(metrics.totalOpex).toBe(24900);
+    expect(metrics.netProfitAccrual).toBe(93600);
+  });
+
+  it('uses calendar-year month span (Jan+Dec = 1x, no 6x inflation) and isolates prior year VAT [H4]', () => {
+    const docs: BusinessDocument[] = [
+      {
+        doc_id: 'INV-2026',
+        doc_type: 'INV',
+        date: '2026-12-15',
+        due_date: '2026-12-22',
+        customer_id: 'C1',
+        customer_name: 'Old Co',
+        items: [{ item_id: 'S1', item_name: 'Svc', qty: 1, unit_price: 500000, cost_price: 0, line_total: 500000 }],
+        gross_amount: 500000,
+        wht_rate: 0,
+        wht_amount: 0,
+        net_receivable: 500000,
+        gp_fee: 0,
+        shipping_cost: 0,
+        ad_spend: 0,
+        status: 'Paid',
+        paid_date: '2026-12-20',
+        stock_deducted: false,
+      },
+      {
+        doc_id: 'INV-2027-01',
+        doc_type: 'INV',
+        date: '2027-01-10',
+        due_date: '2027-01-17',
+        customer_id: 'C1',
+        customer_name: 'Client A',
+        items: [{ item_id: 'S1', item_name: 'Svc', qty: 1, unit_price: 200000, cost_price: 0, line_total: 200000 }],
+        gross_amount: 200000,
+        wht_rate: 0,
+        wht_amount: 0,
+        net_receivable: 200000,
+        gp_fee: 0,
+        shipping_cost: 0,
+        ad_spend: 0,
+        status: 'Paid',
+        paid_date: '2027-01-11',
+        stock_deducted: false,
+      },
+      {
+        doc_id: 'INV-2027-12',
+        doc_type: 'INV',
+        date: '2027-12-10',
+        due_date: '2027-12-17',
+        customer_id: 'C1',
+        customer_name: 'Client A',
+        items: [{ item_id: 'S1', item_name: 'Svc', qty: 1, unit_price: 200000, cost_price: 0, line_total: 200000 }],
+        gross_amount: 200000,
+        wht_rate: 0,
+        wht_amount: 0,
+        net_receivable: 200000,
+        gp_fee: 0,
+        shipping_cost: 0,
+        ad_spend: 0,
+        status: 'Paid',
+        paid_date: '2027-12-11',
+        stock_deducted: false,
+      },
+    ];
+
+    const year2027 = calculateDashboardMetrics(
+      docs,
+      [],
+      'service',
+      '2027-12-31',
+      { type: 'year', value: '2027' },
+    );
+    expect(year2027.recognizedRevenue).toBe(400000);
+    // Span from month 01 to 12 = 12 months -> 400,000 * (12/12) = 400,000 (NOT 2,400,000!)
+    expect(year2027.annualProjectedRevenue).toBe(400000);
+
+    const jan2027 = calculateDashboardMetrics(
+      docs,
+      [],
+      'service',
+      '2027-12-31',
+      { type: 'month', value: '2027-01' },
+    );
+    expect(jan2027.recognizedRevenue).toBe(200000);
+    // Calendar-year VAT projection still tracks full 2027 annual pace (400,000)
+    expect(jan2027.annualProjectedRevenue).toBe(400000);
+  });
+
+  it('respects due_date so 30-day credit invoices are NOT falsely flagged on day 16 [H4]', () => {
+    const creditDoc: BusinessDocument = {
+      doc_id: 'INV-30D',
+      doc_type: 'INV',
+      date: '2027-01-01',
+      due_date: '2027-01-31',
+      customer_id: 'C1',
+      customer_name: 'Credit Client',
+      items: [{ item_id: 'S1', item_name: 'Svc', qty: 1, unit_price: 10000, cost_price: 0, line_total: 10000 }],
+      gross_amount: 10000,
+      wht_rate: 0,
+      wht_amount: 0,
+      net_receivable: 10000,
+      gp_fee: 0,
+      shipping_cost: 0,
+      ad_spend: 0,
+      status: 'Submitted',
+      paid_date: '',
+      stock_deducted: false,
+    };
+
+    const beforeDue = computeAlerts([creditDoc], [], '2027-01-20', 'service');
+    expect(beforeDue.overdueInvoices).toHaveLength(0);
+
+    const pastDue = computeAlerts([creditDoc], [], '2027-02-08', 'service');
+    expect(pastDue.overdueInvoices).toHaveLength(1);
+    expect(pastDue.overdueInvoices[0].days_past_due).toBe(8);
   });
 });

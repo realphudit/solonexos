@@ -12,10 +12,17 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import {
+  assertSafeDocId,
+  mergeImportedItems,
   planDocumentCancellation,
   planDocumentSubmission,
   planMarkAsPaid,
   planStockAdjustment,
+  stripUndefined,
+  type CancelPlan,
+  type MarkPaidPlan,
+  type StockAdjustmentPlan,
+  type SubmissionPlan,
 } from '../domain/documentLifecycle';
 import { createCaseASeed } from '../seed/caseA';
 import type {
@@ -30,12 +37,23 @@ import type {
 } from '../types/solonexos';
 import type { StorageAdapter } from './storageAdapter';
 
-const DEFAULT_LIVE_SETTINGS: ShopSettings = {
-  ...createCaseASeed().settings,
-  shopName: 'ร้านของฉัน (SoloNexOS Live)',
-  ownerName: 'เจ้าของกิจการ',
-  demoAsOfDate: undefined,
-};
+function createDefaultLiveSettings(): ShopSettings {
+  const { demoAsOfDate: _omit, ...base } = createCaseASeed().settings;
+  return {
+    ...base,
+    shopName: 'ร้านของฉัน (SoloNexOS Live)',
+    ownerName: 'เจ้าของกิจการ',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function randomNonce(): string {
+  const rand =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+  return `${Date.now().toString(36)}-${rand}`.toUpperCase();
+}
 
 function chunkArray<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -54,8 +72,9 @@ export class FirestoreAdapter implements StorageAdapter {
     this.uid = uid;
   }
 
-  private userDoc(subcol: string, id: string) {
-    return doc(this.db, 'users', this.uid, subcol, id);
+  private userDoc(subcol: string, id: string, label = subcol) {
+    const safeId = assertSafeDocId(id, label);
+    return doc(this.db, 'users', this.uid, subcol, safeId);
   }
 
   private userCol(subcol: string) {
@@ -83,7 +102,7 @@ export class FirestoreAdapter implements StorageAdapter {
   async loadAll(): Promise<SoloNexDataset> {
     const [settingsSnap, custSnap, itemsSnap, docsSnap, ledgerSnap, stkSnap] =
       await Promise.all([
-        getDoc(this.userDoc('settings', 'profile')),
+        getDoc(this.userDoc('settings', 'profile', 'setting')),
         getDocs(this.userCol('customers')),
         getDocs(this.userCol('items')),
         getDocs(this.userCol('documents')),
@@ -93,43 +112,72 @@ export class FirestoreAdapter implements StorageAdapter {
 
     const settings: ShopSettings = settingsSnap.exists()
       ? (settingsSnap.data() as ShopSettings)
-      : { ...DEFAULT_LIVE_SETTINGS, updatedAt: new Date().toISOString() };
+      : createDefaultLiveSettings();
+
+    const documents = docsSnap.docs
+      .map((d) => d.data() as BusinessDocument)
+      .sort((a, b) =>
+        b.date.localeCompare(a.date) || b.doc_id.localeCompare(a.doc_id),
+      );
+
+    const ledger = ledgerSnap.docs
+      .map((d) => d.data() as LedgerEntry)
+      .sort((a, b) =>
+        b.date.localeCompare(a.date) || b.entry_id.localeCompare(a.entry_id),
+      );
+
+    const stockLedger = stkSnap.docs
+      .map((d) => d.data() as StockLedgerEntry)
+      .sort((a, b) =>
+        a.date.localeCompare(b.date) || a.move_id.localeCompare(b.move_id),
+      );
 
     return {
       settings,
-      customers: custSnap.docs.map((d) => d.data() as Customer),
-      items: itemsSnap.docs.map((d) => d.data() as Item),
-      documents: docsSnap.docs.map((d) => d.data() as BusinessDocument),
-      ledger: ledgerSnap.docs.map((d) => d.data() as LedgerEntry),
-      stockLedger: stkSnap.docs.map((d) => d.data() as StockLedgerEntry),
+      customers: custSnap.docs
+        .map((d) => d.data() as Customer)
+        .sort((a, b) => a.customer_id.localeCompare(b.customer_id)),
+      items: itemsSnap.docs
+        .map((d) => d.data() as Item)
+        .sort((a, b) => a.item_id.localeCompare(b.item_id)),
+      documents,
+      ledger,
+      stockLedger,
     };
   }
 
   async saveSettings(settings: ShopSettings): Promise<ShopSettings> {
-    const updated: ShopSettings = {
+    const updated: ShopSettings = stripUndefined({
       ...settings,
       updatedAt: new Date().toISOString(),
-    };
-    await setDoc(this.userDoc('settings', 'profile'), this.cleanSettings(updated));
+    });
+    await setDoc(
+      this.userDoc('settings', 'profile', 'setting'),
+      this.cleanSettings(updated),
+    );
     return updated;
   }
 
   async upsertCustomer(customer: Customer): Promise<Customer> {
-    await setDoc(this.userDoc('customers', customer.customer_id), customer);
-    return customer;
+    const safeId = assertSafeDocId(customer.customer_id, 'รหัสลูกค้า');
+    const clean = stripUndefined({ ...customer, customer_id: safeId });
+    await setDoc(this.userDoc('customers', safeId, 'รหัสลูกค้า'), clean);
+    return clean;
   }
 
   async deleteCustomer(customerId: string): Promise<void> {
-    await deleteDoc(this.userDoc('customers', customerId));
+    await deleteDoc(this.userDoc('customers', customerId, 'รหัสลูกค้า'));
   }
 
   async upsertItem(item: Item): Promise<Item> {
-    await setDoc(this.userDoc('items', item.item_id), item);
-    return item;
+    const safeId = assertSafeDocId(item.item_id, 'รหัสสินค้า/บริการ');
+    const clean = stripUndefined({ ...item, item_id: safeId });
+    await setDoc(this.userDoc('items', safeId, 'รหัสสินค้า/บริการ'), clean);
+    return clean;
   }
 
   async deleteItem(itemId: string): Promise<void> {
-    await deleteDoc(this.userDoc('items', itemId));
+    await deleteDoc(this.userDoc('items', itemId, 'รหัสสินค้า/บริการ'));
   }
 
   async adjustStock(
@@ -138,47 +186,73 @@ export class FirestoreAdapter implements StorageAdapter {
     qty: number,
     date: string,
     note: string,
-  ): Promise<void> {
-    await runTransaction(this.db, async (transaction) => {
-      const itemRef = this.userDoc('items', itemId);
+  ): Promise<StockAdjustmentPlan> {
+    return runTransaction(this.db, async (transaction) => {
+      const itemRef = this.userDoc('items', itemId, 'รหัสสินค้า/บริการ');
       const itemSnap = await transaction.get(itemRef);
       if (!itemSnap.exists()) {
         throw new Error(`ไม่พบรหัสสินค้า ${itemId} บน Cloud Firestore`);
       }
       const item = itemSnap.data() as Item;
       const plan = planStockAdjustment(item, direction, qty, date, [], note);
-      const uniqueMove: StockLedgerEntry = {
+      const uniqueMove: StockLedgerEntry = stripUndefined({
         ...plan.stockMove,
-        move_id: `STK-ADJ-${Date.now().toString(36).toUpperCase()}`,
-      };
-      transaction.set(itemRef, plan.updatedItem);
+        move_id: `STK-ADJ-${randomNonce()}`,
+      });
+      const updatedItem = stripUndefined(plan.updatedItem);
+      transaction.set(itemRef, updatedItem);
       transaction.set(
-        this.userDoc('stock_ledger', uniqueMove.move_id),
+        this.userDoc('stock_ledger', uniqueMove.move_id, 'Move ID'),
         uniqueMove,
       );
+      return { updatedItem, stockMove: uniqueMove };
     });
   }
 
-  async saveDraftDocument(docData: BusinessDocument): Promise<BusinessDocument> {
-    const ref = this.userDoc('documents', docData.doc_id);
-    const existing = await getDoc(ref);
-    if (existing.exists() && (existing.data() as BusinessDocument).status !== 'Draft') {
-      throw new Error(
-        `เอกสาร ${docData.doc_id} ถูก Submit แล้ว ไม่สามารถแก้ไขย้อนหลังได้`,
-      );
-    }
-    await setDoc(ref, docData);
-    return docData;
+  async saveDraftDocument(
+    docData: BusinessDocument,
+  ): Promise<BusinessDocument> {
+    const safeId = assertSafeDocId(docData.doc_id, 'เลขที่เอกสาร');
+    const cleanDoc = stripUndefined({ ...docData, doc_id: safeId });
+    const ref = this.userDoc('documents', safeId, 'เลขที่เอกสาร');
+
+    await runTransaction(this.db, async (transaction) => {
+      const existing = await transaction.get(ref);
+      if (
+        existing.exists() &&
+        (existing.data() as BusinessDocument).status !== 'Draft'
+      ) {
+        throw new Error(
+          `เอกสาร ${safeId} ถูก Submit แล้ว ไม่สามารถแก้ไขย้อนหลังได้`,
+        );
+      }
+      transaction.set(ref, cleanDoc);
+    });
+    return cleanDoc;
+  }
+
+  async deleteDraftDocument(docId: string): Promise<void> {
+    const ref = this.userDoc('documents', docId, 'เลขที่เอกสาร');
+    await runTransaction(this.db, async (transaction) => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists()) return;
+      const existing = snap.data() as BusinessDocument;
+      if (existing.status !== 'Draft') {
+        throw new Error(
+          `ลบได้เฉพาะเอกสารฉบับร่าง (Draft) เท่านั้น (${docId} เป็น ${existing.status})`,
+        );
+      }
+      transaction.delete(ref);
+    });
   }
 
   /**
    * Client-side Spark-safe atomic transaction:
    * Strictly performs ALL transaction.get() calls BEFORE any writes.
    */
-  async submitDocument(docId: string): Promise<void> {
-    await runTransaction(this.db, async (transaction) => {
-      // 1. READS FIRST: document + all distinct line items
-      const docRef = this.userDoc('documents', docId);
+  async submitDocument(docId: string): Promise<SubmissionPlan> {
+    return runTransaction(this.db, async (transaction) => {
+      const docRef = this.userDoc('documents', docId, 'เลขที่เอกสาร');
       const docSnap = await transaction.get(docRef);
       if (!docSnap.exists()) {
         throw new Error(`ไม่พบเอกสาร ${docId}`);
@@ -189,86 +263,119 @@ export class FirestoreAdapter implements StorageAdapter {
         new Set(liveDoc.items.map((l) => l.item_id)),
       );
       const itemSnaps = await Promise.all(
-        distinctItemIds.map((id) => transaction.get(this.userDoc('items', id))),
+        distinctItemIds.map((id) =>
+          transaction.get(this.userDoc('items', id, 'รหัสสินค้า/บริการ')),
+        ),
       );
       const liveItems: Item[] = itemSnaps
         .filter((s) => s.exists())
         .map((s) => s.data() as Item);
 
-      // 2. VALIDATE & COMPUTE PLAN (Oversell Guard throws before any write)
       const plan = planDocumentSubmission(liveDoc, liveItems, [], []);
-      const uniqueNonce = Date.now().toString(36).toUpperCase();
+      const nonce = randomNonce();
 
-      // 3. ALL WRITES AFTER READS
-      transaction.set(docRef, plan.updatedDoc);
-      for (const updatedItem of plan.updatedItems) {
-        transaction.set(this.userDoc('items', updatedItem.item_id), updatedItem);
-      }
-      plan.stockMoves.forEach((move, idx) => {
-        const uniqueMove: StockLedgerEntry = {
+      const updatedDoc = stripUndefined(plan.updatedDoc);
+      const updatedItems = plan.updatedItems.map((it) => stripUndefined(it));
+      const stockMoves = plan.stockMoves.map((move, idx) =>
+        stripUndefined({
           ...move,
-          move_id: `STK-${liveDoc.doc_id}-${uniqueNonce}-${idx + 1}`,
-        };
+          move_id: `STK-${liveDoc.doc_id}-${nonce}-${idx + 1}`,
+        }),
+      );
+      const ledgerEntry = plan.ledgerEntry
+        ? stripUndefined({
+            ...plan.ledgerEntry,
+            entry_id: `LED-${liveDoc.doc_id}-${nonce}`,
+          })
+        : null;
+
+      transaction.set(docRef, updatedDoc);
+      for (const updatedItem of updatedItems) {
         transaction.set(
-          this.userDoc('stock_ledger', uniqueMove.move_id),
-          uniqueMove,
-        );
-      });
-      if (plan.ledgerEntry) {
-        const uniqueLedger: LedgerEntry = {
-          ...plan.ledgerEntry,
-          entry_id: `LED-${liveDoc.doc_id}-${uniqueNonce}`,
-        };
-        transaction.set(
-          this.userDoc('ledger', uniqueLedger.entry_id),
-          uniqueLedger,
+          this.userDoc('items', updatedItem.item_id, 'รหัสสินค้า/บริการ'),
+          updatedItem,
         );
       }
+      for (const move of stockMoves) {
+        transaction.set(
+          this.userDoc('stock_ledger', move.move_id, 'Move ID'),
+          move,
+        );
+      }
+      if (ledgerEntry) {
+        transaction.set(
+          this.userDoc('ledger', ledgerEntry.entry_id, 'รหัสรายการบัญชี'),
+          ledgerEntry,
+        );
+      }
+
+      return { updatedDoc, updatedItems, stockMoves, ledgerEntry };
     });
   }
 
-  async markDocumentPaid(docId: string, paidDate: string): Promise<void> {
+  async markDocumentPaid(
+    docId: string,
+    paidDate: string,
+  ): Promise<MarkPaidPlan> {
     const ledgerQuery = query(
       this.userCol('ledger'),
       where('doc_ref', '==', docId),
     );
     const matchedLedgerSnap = await getDocs(ledgerQuery);
-    const matchingEntries = matchedLedgerSnap.docs.map(
-      (d) => d.data() as LedgerEntry,
-    );
+    const candidateLedgerIds = matchedLedgerSnap.docs.map((d) => d.id);
 
-    await runTransaction(this.db, async (transaction) => {
-      const docRef = this.userDoc('documents', docId);
-      const docSnap = await transaction.get(docRef);
+    return runTransaction(this.db, async (transaction) => {
+      const docRef = this.userDoc('documents', docId, 'เลขที่เอกสาร');
+      const [docSnap, ...ledgerSnaps] = await Promise.all([
+        transaction.get(docRef),
+        ...candidateLedgerIds.map((id) =>
+          transaction.get(this.userDoc('ledger', id, 'รหัสรายการบัญชี')),
+        ),
+      ]);
       if (!docSnap.exists()) {
         throw new Error(`ไม่พบเอกสาร ${docId}`);
       }
       const liveDoc = docSnap.data() as BusinessDocument;
-      const plan = planMarkAsPaid(liveDoc, matchingEntries, paidDate);
+      const liveLedgerEntries = ledgerSnaps
+        .filter((s) => s.exists())
+        .map((s) => s.data() as LedgerEntry);
 
-      transaction.set(docRef, plan.updatedDoc);
-      for (const updatedEntry of plan.updatedLedgerEntries) {
+      const plan = planMarkAsPaid(liveDoc, liveLedgerEntries, paidDate);
+      const updatedDoc = stripUndefined(plan.updatedDoc);
+      const updatedLedgerEntries = plan.updatedLedgerEntries.map((e) =>
+        stripUndefined(e),
+      );
+
+      transaction.set(docRef, updatedDoc);
+      for (const updatedEntry of updatedLedgerEntries) {
         transaction.set(
-          this.userDoc('ledger', updatedEntry.entry_id),
+          this.userDoc('ledger', updatedEntry.entry_id, 'รหัสรายการบัญชี'),
           updatedEntry,
         );
       }
+      return { updatedDoc, updatedLedgerEntries };
     });
   }
 
-  async cancelDocument(docId: string, cancelDate: string): Promise<void> {
+  async cancelDocument(
+    docId: string,
+    cancelDate: string,
+  ): Promise<CancelPlan> {
     const ledgerQuery = query(
       this.userCol('ledger'),
       where('doc_ref', '==', docId),
     );
     const matchedLedgerSnap = await getDocs(ledgerQuery);
-    const matchingEntries = matchedLedgerSnap.docs.map(
-      (d) => d.data() as LedgerEntry,
-    );
+    const candidateLedgerIds = matchedLedgerSnap.docs.map((d) => d.id);
 
-    await runTransaction(this.db, async (transaction) => {
-      const docRef = this.userDoc('documents', docId);
-      const docSnap = await transaction.get(docRef);
+    return runTransaction(this.db, async (transaction) => {
+      const docRef = this.userDoc('documents', docId, 'เลขที่เอกสาร');
+      const [docSnap, ...ledgerSnaps] = await Promise.all([
+        transaction.get(docRef),
+        ...candidateLedgerIds.map((id) =>
+          transaction.get(this.userDoc('ledger', id, 'รหัสรายการบัญชี')),
+        ),
+      ]);
       if (!docSnap.exists()) {
         throw new Error(`ไม่พบเอกสาร ${docId}`);
       }
@@ -277,82 +384,130 @@ export class FirestoreAdapter implements StorageAdapter {
         new Set(liveDoc.items.map((l) => l.item_id)),
       );
       const itemSnaps = await Promise.all(
-        distinctItemIds.map((id) => transaction.get(this.userDoc('items', id))),
+        distinctItemIds.map((id) =>
+          transaction.get(this.userDoc('items', id, 'รหัสสินค้า/บริการ')),
+        ),
       );
       const liveItems = itemSnaps
         .filter((s) => s.exists())
         .map((s) => s.data() as Item);
+      const liveLedgerEntries = ledgerSnaps
+        .filter((s) => s.exists())
+        .map((s) => s.data() as LedgerEntry);
 
       const plan = planDocumentCancellation(
         liveDoc,
         liveItems,
-        matchingEntries,
+        liveLedgerEntries,
         [],
         cancelDate,
       );
-      const uniqueNonce = Date.now().toString(36).toUpperCase();
+      const nonce = randomNonce();
 
-      transaction.set(docRef, plan.updatedDoc);
-      for (const restored of plan.restoredItems) {
-        transaction.set(this.userDoc('items', restored.item_id), restored);
-      }
-      plan.compensatingStockMoves.forEach((move, idx) => {
-        const uniqueMove: StockLedgerEntry = {
-          ...move,
-          move_id: `STK-REV-${liveDoc.doc_id}-${uniqueNonce}-${idx + 1}`,
-        };
+      const updatedDoc = stripUndefined(plan.updatedDoc);
+      const restoredItems = plan.restoredItems.map((it) => stripUndefined(it));
+      const compensatingStockMoves = plan.compensatingStockMoves.map(
+        (move, idx) =>
+          stripUndefined({
+            ...move,
+            move_id: `STK-REV-${liveDoc.doc_id}-${nonce}-${idx + 1}`,
+          }),
+      );
+
+      transaction.set(docRef, updatedDoc);
+      for (const restored of restoredItems) {
         transaction.set(
-          this.userDoc('stock_ledger', uniqueMove.move_id),
-          uniqueMove,
+          this.userDoc('items', restored.item_id, 'รหัสสินค้า/บริการ'),
+          restored,
         );
-      });
-      for (const entryId of plan.reversedLedgerIds) {
-        transaction.delete(this.userDoc('ledger', entryId));
       }
+      for (const move of compensatingStockMoves) {
+        transaction.set(
+          this.userDoc('stock_ledger', move.move_id, 'Move ID'),
+          move,
+        );
+      }
+      for (const entryId of plan.reversedLedgerIds) {
+        transaction.delete(this.userDoc('ledger', entryId, 'รหัสรายการบัญชี'));
+      }
+
+      return {
+        updatedDoc,
+        restoredItems,
+        compensatingStockMoves,
+        reversedLedgerIds: plan.reversedLedgerIds,
+      };
     });
   }
 
   async addLedgerEntry(entry: LedgerEntry): Promise<LedgerEntry> {
-    await setDoc(this.userDoc('ledger', entry.entry_id), entry);
-    return entry;
+    const safeId = assertSafeDocId(entry.entry_id, 'รหัสรายการบัญชี');
+    const clean = stripUndefined({ ...entry, entry_id: safeId });
+    await setDoc(this.userDoc('ledger', safeId, 'รหัสรายการบัญชี'), clean);
+    return clean;
   }
 
   async deleteLedgerEntry(entryId: string): Promise<void> {
-    await deleteDoc(this.userDoc('ledger', entryId));
+    await deleteDoc(this.userDoc('ledger', entryId, 'รหัสรายการบัญชี'));
   }
 
   private async batchWriteRecords<T>(
     subcol: string,
     rows: T[],
     getId: (row: T) => string,
-  ): Promise<number> {
+  ): Promise<void> {
     for (const chunk of chunkArray(rows, 400)) {
       const batch = writeBatch(this.db);
       for (const row of chunk) {
+        const clean = stripUndefined(row);
         batch.set(
-          this.userDoc(subcol, getId(row)),
-          row as unknown as Record<string, unknown>,
+          this.userDoc(subcol, getId(clean), subcol),
+          clean as unknown as Record<string, unknown>,
         );
       }
       await batch.commit();
     }
-    return rows.length;
   }
 
-  async importCustomers(customers: Customer[]): Promise<number> {
-    return this.batchWriteRecords('customers', customers, (c) => c.customer_id);
+  async importCustomers(customers: Customer[]): Promise<Customer[]> {
+    const clean = customers.map((c) =>
+      stripUndefined({
+        ...c,
+        customer_id: assertSafeDocId(c.customer_id, 'รหัสลูกค้า'),
+      }),
+    );
+    await this.batchWriteRecords('customers', clean, (c) => c.customer_id);
+    return clean;
   }
 
-  async importItems(items: Item[]): Promise<number> {
-    return this.batchWriteRecords('items', items, (it) => it.item_id);
+  async importItems(incoming: Item[]): Promise<Item[]> {
+    const cleanIncoming = incoming.map((it) =>
+      stripUndefined({
+        ...it,
+        item_id: assertSafeDocId(it.item_id, 'รหัสสินค้า/บริการ'),
+      }),
+    );
+    // Read existing items so `current_stock` and `opening_stock` of existing SKUs are NOT overwritten!
+    const existingSnap = await getDocs(this.userCol('items'));
+    const existingItems = existingSnap.docs.map((d) => d.data() as Item);
+    const { upsertedItems } = mergeImportedItems(existingItems, cleanIncoming);
+    await this.batchWriteRecords('items', upsertedItems, (it) => it.item_id);
+    return upsertedItems;
   }
 
-  async importLedger(entries: LedgerEntry[]): Promise<number> {
-    return this.batchWriteRecords('ledger', entries, (e) => e.entry_id);
+  async importLedger(entries: LedgerEntry[]): Promise<LedgerEntry[]> {
+    const clean = entries.map((e) =>
+      stripUndefined({
+        ...e,
+        entry_id: assertSafeDocId(e.entry_id, 'รหัสรายการบัญชี'),
+      }),
+    );
+    await this.batchWriteRecords('ledger', clean, (e) => e.entry_id);
+    return clean;
   }
 
   async replaceWithSeed(seed: SoloNexDataset): Promise<SoloNexDataset> {
-    // Delete existing documents cleanly (owner permission is allowed by firestore.rules)
+    const cleanSeed = stripUndefined(seed);
     const subcols = [
       'customers',
       'items',
@@ -372,26 +527,26 @@ export class FirestoreAdapter implements StorageAdapter {
     }
 
     await setDoc(
-      this.userDoc('settings', 'profile'),
-      this.cleanSettings(seed.settings),
+      this.userDoc('settings', 'profile', 'setting'),
+      this.cleanSettings(cleanSeed.settings),
     );
     await this.batchWriteRecords(
       'customers',
-      seed.customers,
+      cleanSeed.customers,
       (c) => c.customer_id,
     );
-    await this.batchWriteRecords('items', seed.items, (it) => it.item_id);
+    await this.batchWriteRecords('items', cleanSeed.items, (it) => it.item_id);
     await this.batchWriteRecords(
       'documents',
-      seed.documents,
+      cleanSeed.documents,
       (d) => d.doc_id,
     );
-    await this.batchWriteRecords('ledger', seed.ledger, (e) => e.entry_id);
+    await this.batchWriteRecords('ledger', cleanSeed.ledger, (e) => e.entry_id);
     await this.batchWriteRecords(
       'stock_ledger',
-      seed.stockLedger,
+      cleanSeed.stockLedger,
       (m) => m.move_id,
     );
-    return seed;
+    return cleanSeed;
   }
 }

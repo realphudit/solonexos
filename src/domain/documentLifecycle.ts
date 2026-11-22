@@ -8,6 +8,44 @@ import type {
 } from '../types/solonexos';
 import { round2 } from './calculations';
 
+/**
+ * Validates that a Firestore document ID contains no path separators or traversal segments.
+ */
+export function assertSafeDocId(id: string, label = 'รหัสเอกสาร'): string {
+  const trimmed = (id ?? '').trim();
+  if (
+    !trimmed ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    /[\\/]/.test(trimmed)
+  ) {
+    throw new Error(
+      `${label} "${id}" ไม่ถูกต้อง (ห้ามเว้นว่าง, จุดเดี่ยว, หรือมีเครื่องหมาย / \\)`,
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Deeply removes `undefined` fields so payloads are safe for Cloud Firestore
+ * (which rejects `undefined` property values unless explicitly stripped).
+ */
+export function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (val !== undefined) {
+        out[key] = stripUndefined(val);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 export function addDaysYmd(ymd: string, days: number): string {
   const [y, m, d] = ymd.split('-').map(Number);
   if (!y || !m || !d) return ymd;
@@ -51,11 +89,11 @@ export function recalculateDocumentTotals(
   const grossAmount = round2(
     normalizedItems.reduce((sum, l) => sum + l.line_total, 0),
   );
-  const whtRate = Math.max(0, Number(doc.wht_rate) || 0);
+  const whtRate = Math.min(1, Math.max(0, Number(doc.wht_rate) || 0));
   const whtAmount = round2(grossAmount * whtRate);
   const netReceivable = round2(grossAmount - whtAmount);
 
-  return {
+  return stripUndefined({
     ...doc,
     items: normalizedItems,
     gross_amount: grossAmount,
@@ -65,7 +103,7 @@ export function recalculateDocumentTotals(
     gp_fee: Math.max(0, round2(Number(doc.gp_fee) || 0)),
     shipping_cost: Math.max(0, round2(Number(doc.shipping_cost) || 0)),
     ad_spend: Math.max(0, round2(Number(doc.ad_spend) || 0)),
-  };
+  });
 }
 
 export function convertQuotationToInvoice(
@@ -82,7 +120,7 @@ export function convertQuotationToInvoice(
   }
 
   return recalculateDocumentTotals({
-    doc_id: nextInvId,
+    doc_id: assertSafeDocId(nextInvId, 'เลขที่เอกสาร'),
     doc_type: 'INV',
     date: issueDate,
     due_date: addDaysYmd(issueDate, paymentTermDays),
@@ -113,7 +151,7 @@ export interface SubmissionPlan {
 /**
  * Pure domain planner for submitting a Draft document.
  * - For QT: transitions Draft -> Submitted without deducting stock or adding ledger revenue.
- * - For INV: validates stock across ALL Product lines (aggregating same SKU) before returning updates (Oversell Guard).
+ * - For INV: validates master item existence AND stock across ALL Product lines before returning updates (Oversell Guard).
  */
 export function planDocumentSubmission(
   doc: BusinessDocument,
@@ -127,13 +165,18 @@ export function planDocumentSubmission(
     );
   }
   if (doc.items.length === 0 || doc.gross_amount <= 0) {
-    throw new Error(`เอกสาร ${doc.doc_id} ต้องมีรายการสินค้า/บริการและยอดเงินมากกว่า 0 บาท`);
+    throw new Error(
+      `เอกสาร ${doc.doc_id} ต้องมีรายการสินค้า/บริการและยอดเงินมากกว่า 0 บาท`,
+    );
   }
 
-  // Quotation submission: formal quote sent, zero accounting or stock effect
   if (doc.doc_type === 'QT') {
     return {
-      updatedDoc: { ...doc, status: 'Submitted', stock_deducted: false },
+      updatedDoc: stripUndefined({
+        ...doc,
+        status: 'Submitted',
+        stock_deducted: false,
+      }),
       updatedItems: [],
       stockMoves: [],
       ledgerEntry: null,
@@ -148,7 +191,12 @@ export function planDocumentSubmission(
       throw new Error(`จำนวนในรายการ ${line.item_name} ต้องมากกว่า 0`);
     }
     const masterItem = itemMap.get(line.item_id);
-    if (masterItem && masterItem.item_type === 'Product') {
+    if (!masterItem) {
+      throw new Error(
+        `ไม่พบรหัสสินค้า/บริการ ${line.item_id} (${line.item_name}) ในระบบ (อาจถูกลบไปแล้ว)`,
+      );
+    }
+    if (masterItem.item_type === 'Product') {
       qtyNeededByItem.set(
         line.item_id,
         (qtyNeededByItem.get(line.item_id) ?? 0) + line.qty,
@@ -162,10 +210,7 @@ export function planDocumentSubmission(
   const tempMoveIds = [...existingStockMoveIds];
 
   for (const [itemId, neededQty] of qtyNeededByItem.entries()) {
-    const masterItem = itemMap.get(itemId);
-    if (!masterItem) {
-      throw new Error(`ไม่พบรหัสสินค้า ${itemId} ในคลังสินค้า`);
-    }
+    const masterItem = itemMap.get(itemId)!;
     if (masterItem.current_stock < neededQty) {
       throw new Error(
         `สต็อกไม่พอสำหรับ ${masterItem.name} (${masterItem.item_id}): คงเหลือ ${masterItem.current_stock} ${masterItem.unit} ต้องการ ${neededQty} ${masterItem.unit}`,
@@ -213,11 +258,11 @@ export function planDocumentSubmission(
   };
 
   return {
-    updatedDoc: {
+    updatedDoc: stripUndefined({
       ...doc,
       status: 'Submitted',
       stock_deducted: updatedItems.length > 0,
-    },
+    }),
     updatedItems,
     stockMoves,
     ledgerEntry,
@@ -243,11 +288,11 @@ export function planMarkAsPaid(
     );
   }
 
-  const updatedDoc: BusinessDocument = {
+  const updatedDoc: BusinessDocument = stripUndefined({
     ...doc,
     status: 'Paid',
     paid_date: paidDate,
-  };
+  });
 
   const updatedLedgerEntries = ledger
     .filter((entry) => entry.type === 'INCOME' && entry.doc_ref === doc.doc_id)
@@ -323,11 +368,11 @@ export function planDocumentCancellation(
     .map((entry) => entry.entry_id);
 
   return {
-    updatedDoc: {
+    updatedDoc: stripUndefined({
       ...doc,
       status: 'Cancelled',
       stock_deducted: false,
-    },
+    }),
     restoredItems,
     compensatingStockMoves,
     reversedLedgerIds,
@@ -374,7 +419,56 @@ export function planStockAdjustment(
       direction,
       qty_change: delta,
       balance_after: newBalance,
-      note: note.trim() || (direction === 'IN' ? 'รับสินค้าเข้าคลัง' : 'ปรับลดสต็อก'),
+      note:
+        note.trim() ||
+        (direction === 'IN' ? 'รับสินค้าเข้าคลัง' : 'ปรับลดสต็อก'),
     },
+  };
+}
+
+/**
+ * Merges imported CSV items without clobbering `current_stock` or `opening_stock`
+ * for existing Product SKUs (preserves real physical stock & audit trail).
+ */
+export function mergeImportedItems(
+  existingItems: Item[],
+  incomingItems: Item[],
+): { mergedAll: Item[]; upsertedItems: Item[] } {
+  const existingMap = new Map(existingItems.map((it) => [it.item_id, it]));
+  const upsertedItems: Item[] = [];
+
+  for (const row of incomingItems) {
+    const prev = existingMap.get(row.item_id);
+    let resolved: Item;
+    if (!prev) {
+      resolved =
+        row.item_type === 'Service'
+          ? { ...row, opening_stock: 0, current_stock: 0, reorder_point: 0 }
+          : { ...row, current_stock: row.opening_stock };
+    } else if (row.item_type === 'Service') {
+      resolved = {
+        ...row,
+        opening_stock: 0,
+        current_stock: 0,
+        reorder_point: 0,
+      };
+    } else if (prev.item_type === 'Service') {
+      // Switching Service -> Product initializes stock from CSV opening_stock
+      resolved = { ...row, current_stock: row.opening_stock };
+    } else {
+      // Existing Product: keep live current_stock & original opening_stock intact!
+      resolved = {
+        ...row,
+        opening_stock: prev.opening_stock,
+        current_stock: prev.current_stock,
+      };
+    }
+    existingMap.set(row.item_id, resolved);
+    upsertedItems.push(resolved);
+  }
+
+  return {
+    mergedAll: Array.from(existingMap.values()),
+    upsertedItems,
   };
 }

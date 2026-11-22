@@ -29,6 +29,10 @@ const PALETTE = [
   '#E11D48',
   '#475569',
   '#0D9488',
+  '#DB2777',
+  '#4F46E5',
+  '#CA8A04',
+  '#65A30D',
 ];
 
 export const RevenueExpenseChart: React.FC<{ metrics: DashboardMetrics }> = ({

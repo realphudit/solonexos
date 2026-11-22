@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { createCaseASeed, createCaseBSeed } from '../src/seed';
 import { calculateDashboardMetrics } from '../src/domain/calculations';
 import {
+  assertSafeDocId,
   convertQuotationToInvoice,
+  mergeImportedItems,
   planDocumentCancellation,
   planDocumentSubmission,
   planMarkAsPaid,
   planStockAdjustment,
   recalculateDocumentTotals,
+  stripUndefined,
 } from '../src/domain/documentLifecycle';
 import type { BusinessDocument } from '../src/types/solonexos';
 
@@ -40,7 +43,6 @@ describe('Document Lifecycle, 1-Click QT->INV & Oversell Guard', () => {
       stock_deducted: false,
     });
 
-    // QT even when Submitted does NOT count toward revenue or ledger
     const qtPlan = planDocumentSubmission(
       qt,
       caseA.items,
@@ -59,7 +61,6 @@ describe('Document Lifecycle, 1-Click QT->INV & Oversell Guard', () => {
     );
     expect(mAfterQt.recognizedRevenue).toBe(118500);
 
-    // 1-Click QT -> INV creates Draft INV, then Submit recognizes revenue & creates ledger
     const draftInv = convertQuotationToInvoice(
       qtPlan.updatedDoc,
       'INV-A2701-13',
@@ -88,7 +89,6 @@ describe('Document Lifecycle, 1-Click QT->INV & Oversell Guard', () => {
     );
     expect(mAfterInv.recognizedRevenue).toBe(133500);
 
-    // Mark Paid transitions Submitted INV and its Ledger to Paid
     const paidPlan = planMarkAsPaid(
       invPlan.updatedDoc,
       [...caseA.ledger, invPlan.ledgerEntry!],
@@ -100,7 +100,6 @@ describe('Document Lifecycle, 1-Click QT->INV & Oversell Guard', () => {
 
   it('prevents overselling in Retail mode with atomic multi-line SKU aggregation', () => {
     const caseB = createCaseBSeed();
-    // SKU-04 has current_stock = 18; split 10 + 10 = 20 across two lines -> MUST reject
     const oversellDoc = recalculateDocumentTotals({
       doc_id: 'ORD-B2701-99',
       doc_type: 'INV',
@@ -130,7 +129,6 @@ describe('Document Lifecycle, 1-Click QT->INV & Oversell Guard', () => {
       ),
     ).toThrow(/สต็อกไม่พอ/);
 
-    // Valid qty (5 units of SKU-04, leaving 13) succeeds and supports cancel restock
     const validDoc = recalculateDocumentTotals({
       ...oversellDoc,
       items: [
@@ -170,5 +168,54 @@ describe('Document Lifecycle, 1-Click QT->INV & Oversell Guard', () => {
     expect(() =>
       planStockAdjustment(sku02, 'OUT', 999, '2027-01-31', [], 'ตัดเกิน'),
     ).toThrow(/สต็อกไม่พอ/);
+  });
+
+  it('rejects deleted items on submit, unsafe document IDs, and strips undefined [B1][B6][H1]', () => {
+    expect(() => assertSafeDocId('INV/2570/01', 'เลขที่เอกสาร')).toThrow(/ไม่ถูกต้อง/);
+    expect(() => assertSafeDocId('..', 'เลขที่เอกสาร')).toThrow(/ไม่ถูกต้อง/);
+    expect(assertSafeDocId(' INV-01 ', 'เลขที่เอกสาร')).toBe('INV-01');
+
+    const cleaned = stripUndefined({
+      doc_id: 'INV-01',
+      source_qt_id: undefined,
+      nested: [{ a: 1, b: undefined }],
+    });
+    expect('source_qt_id' in cleaned).toBe(false);
+    expect('b' in cleaned.nested[0]).toBe(false);
+
+    const caseB = createCaseBSeed();
+    const deletedSkuDoc = recalculateDocumentTotals({
+      doc_id: 'ORD-B-MISSING',
+      doc_type: 'INV',
+      date: '2027-01-31',
+      due_date: '2027-01-31',
+      customer_id: 'CUST-B01',
+      customer_name: 'TikTok',
+      items: [{ item_id: 'SKU-DELETED', item_name: 'Deleted Product', qty: 2, unit_price: 100, cost_price: 50, line_total: 200 }],
+      wht_rate: 0,
+      gp_fee: 0,
+      shipping_cost: 0,
+      ad_spend: 0,
+      status: 'Draft',
+      paid_date: '',
+      stock_deducted: false,
+    });
+    expect(() =>
+      planDocumentSubmission(deletedSkuDoc, caseB.items, [], []),
+    ).toThrow(/ไม่พบรหัสสินค้า\/บริการ SKU-DELETED/);
+
+    // Verify mergeImportedItems keeps existing current_stock intact [B3]
+    const updatedFromCsv = mergeImportedItems(caseB.items, [
+      {
+        ...caseB.items[1], // SKU-02: current_stock=30, opening_stock=140
+        selling_price: 165,
+        opening_stock: 999,
+        current_stock: 999,
+      },
+    ]);
+    const sku02After = updatedFromCsv.mergedAll.find((i) => i.item_id === 'SKU-02')!;
+    expect(sku02After.selling_price).toBe(165);
+    expect(sku02After.current_stock).toBe(30);
+    expect(sku02After.opening_stock).toBe(140);
   });
 });

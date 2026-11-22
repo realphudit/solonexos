@@ -4,6 +4,7 @@ import { useSoloNex } from '../context/SoloNexContext';
 import { getTodayYmd, isSyntheticSummaryExpense } from '../domain/calculations';
 import { generateNextId } from '../domain/documentLifecycle';
 import { formatThaiDate, formatThb } from '../domain/formatters';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { StatusBadge } from '../components/common/StatusBadge';
 import type { LedgerEntry, LedgerType } from '../types/solonexos';
 
@@ -20,20 +21,41 @@ const EXPENSE_CATEGORIES = [
 ];
 
 export const LedgerPage: React.FC = () => {
-  const { dataset, addLedgerEntry, deleteLedgerEntry } = useSoloNex();
+  const { dataset, storageMode, addLedgerEntry, deleteLedgerEntry } =
+    useSoloNex();
   const [filterType, setFilterType] = useState<'ALL' | LedgerType>('ALL');
   const [showAdd, setShowAdd] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<LedgerEntry | null>(null);
 
-  const [entryDate, setEntryDate] = useState(
-    dataset.settings.demoAsOfDate || getTodayYmd(),
-  );
+  const defaultDate =
+    storageMode === 'demo' && dataset.settings.demoAsOfDate
+      ? dataset.settings.demoAsOfDate
+      : getTodayYmd();
+
+  const [entryDate, setEntryDate] = useState(defaultDate);
   const [category, setCategory] = useState(EXPENSE_CATEGORIES[0]);
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState<number>(0);
   const [note, setNote] = useState('');
 
-  const filtered = dataset.ledger.filter((e) => {
-    if (isSyntheticSummaryExpense(e)) return false;
+  const recognizedDocIds = new Set(
+    dataset.documents
+      .filter(
+        (d) =>
+          d.doc_type === 'INV' &&
+          (d.status === 'Submitted' || d.status === 'Paid'),
+      )
+      .map((d) => d.doc_id),
+  );
+
+  const sortedLedger = [...dataset.ledger].sort(
+    (a, b) =>
+      b.date.localeCompare(a.date) || b.entry_id.localeCompare(a.entry_id),
+  );
+
+  const filtered = sortedLedger.filter((e) => {
+    if (isSyntheticSummaryExpense(e, recognizedDocIds)) return false;
     return filterType === 'ALL' || e.type === filterType;
   });
 
@@ -44,33 +66,50 @@ export const LedgerPage: React.FC = () => {
     .filter((e) => e.type === 'INCOME')
     .reduce((s, e) => s + (e.wht_amount || 0), 0);
   const totalExpense = dataset.ledger
-    .filter((e) => e.type === 'EXPENSE' && !isSyntheticSummaryExpense(e))
+    .filter(
+      (e) =>
+        e.type === 'EXPENSE' &&
+        !isSyntheticSummaryExpense(e, recognizedDocIds),
+    )
     .reduce((s, e) => s + e.amount, 0);
+
+  const handleOpenAdd = () => {
+    setEntryDate(defaultDate);
+    setShowAdd(true);
+  };
 
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    const nextId = generateNextId(
-      'LED-EXP-',
-      dataset.ledger.map((l) => l.entry_id),
-    );
-    const entry: LedgerEntry = {
-      entry_id: nextId,
-      date: entryDate,
-      type: 'EXPENSE',
-      category,
-      doc_ref: nextId,
-      customer_id: '',
-      description: description.trim() || category,
-      amount: Math.max(0, Number(amount) || 0),
-      wht_amount: 0,
-      status: 'Paid',
-      note: note.trim() || 'บันทึกรายจ่ายดำเนินงาน',
-    };
-    await addLedgerEntry(entry);
-    setDescription('');
-    setAmount(0);
-    setNote('');
-    setShowAdd(false);
+    if (saving) return;
+    setSaving(true);
+    try {
+      const nextId = generateNextId(
+        'LED-EXP-',
+        dataset.ledger.map((l) => l.entry_id),
+      );
+      const entry: LedgerEntry = {
+        entry_id: nextId,
+        date: entryDate,
+        type: 'EXPENSE',
+        category,
+        doc_ref: nextId,
+        customer_id: '',
+        description: description.trim() || category,
+        amount: Math.max(0.01, Number(amount) || 0),
+        wht_amount: 0,
+        status: 'Paid',
+        note: note.trim() || 'บันทึกรายจ่ายดำเนินงาน',
+      };
+      const ok = await addLedgerEntry(entry);
+      if (ok) {
+        setDescription('');
+        setAmount(0);
+        setNote('');
+        setShowAdd(false);
+      }
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -86,7 +125,7 @@ export const LedgerPage: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => setShowAdd(true)}
+          onClick={handleOpenAdd}
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-navy text-white text-xs font-semibold hover:bg-brand-navy-dark shadow-sm"
         >
           <Plus className="w-4 h-4" /> บันทึกรายจ่าย (OpEx)
@@ -202,7 +241,7 @@ export const LedgerPage: React.FC = () => {
                   {entry.type === 'EXPENSE' ? (
                     <button
                       type="button"
-                      onClick={() => void deleteLedgerEntry(entry.entry_id)}
+                      onClick={() => setConfirmDelete(entry)}
                       className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
                       title="ลบรายจ่าย"
                     >
@@ -228,6 +267,7 @@ export const LedgerPage: React.FC = () => {
               </h3>
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => setShowAdd(false)}
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
@@ -254,11 +294,13 @@ export const LedgerPage: React.FC = () => {
                   </label>
                   <input
                     type="number"
-                    min={1}
+                    min="0.01"
                     step="0.01"
                     required
                     value={amount || ''}
-                    onChange={(e) => setAmount(Number(e.target.value) || 0)}
+                    onChange={(e) =>
+                      setAmount(Math.max(0, Number(e.target.value) || 0))
+                    }
                     className="w-full rounded-lg border border-slate-300 px-3 py-2"
                   />
                 </div>
@@ -306,6 +348,7 @@ export const LedgerPage: React.FC = () => {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => setShowAdd(false)}
                   className="px-4 py-2 rounded-lg border border-slate-300"
                 >
@@ -313,15 +356,35 @@ export const LedgerPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-brand-navy text-white font-semibold"
+                  disabled={saving}
+                  className="px-4 py-2 rounded-lg bg-brand-navy text-white font-semibold disabled:opacity-50"
                 >
-                  บันทึกรายจ่าย
+                  {saving ? 'กำลังบันทึก...' : 'บันทึกรายจ่าย'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        title="ยืนยันลบรายการจ่าย"
+        message={
+          confirmDelete
+            ? `ต้องการลบรายการ ${confirmDelete.entry_id} ("${confirmDelete.description}") ยอด ฿${formatThb(confirmDelete.amount)} ออกจากสมุดบัญชีใช่หรือไม่?`
+            : ''
+        }
+        confirmLabel="ลบรายการ"
+        variant="danger"
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={async () => {
+          if (confirmDelete) {
+            await deleteLedgerEntry(confirmDelete.entry_id);
+          }
+          setConfirmDelete(null);
+        }}
+      />
     </div>
   );
 };

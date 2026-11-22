@@ -2,21 +2,36 @@ import React, { useState } from 'react';
 import { ArrowUpDown, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
 import { getTodayYmd } from '../domain/calculations';
-import { generateNextId } from '../domain/documentLifecycle';
+import {
+  assertSafeDocId,
+  generateNextId,
+} from '../domain/documentLifecycle';
 import { formatThaiDate, formatThb } from '../domain/formatters';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import type { Item, ItemType, StockDirection } from '../types/solonexos';
 
 export const ItemsPage: React.FC = () => {
-  const { dataset, upsertItem, deleteItem, adjustStock } = useSoloNex();
+  const {
+    dataset,
+    storageMode,
+    upsertItem,
+    deleteItem,
+    adjustStock,
+    notify,
+  } = useSoloNex();
   const isRetail = dataset.settings.businessMode === 'retail';
 
   const [editing, setEditing] = useState<Item | null>(null);
   const [isNew, setIsNew] = useState(false);
+  const [savingItem, setSavingItem] = useState(false);
 
   const [stockModalItem, setStockModalItem] = useState<Item | null>(null);
   const [adjDirection, setAdjDirection] = useState<StockDirection>('IN');
   const [adjQty, setAdjQty] = useState<number>(10);
   const [adjNote, setAdjNote] = useState<string>('รับสินค้าเข้าคลังเพิ่มเติม');
+  const [adjusting, setAdjusting] = useState(false);
+
+  const [confirmDelete, setConfirmDelete] = useState<Item | null>(null);
 
   const handleOpenNew = () => {
     const prefix = isRetail ? 'SKU-' : 'SRV-';
@@ -41,33 +56,84 @@ export const ItemsPage: React.FC = () => {
   const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
-    const normalized: Item =
-      editing.item_type === 'Service'
-        ? {
-            ...editing,
-            opening_stock: 0,
-            current_stock: 0,
-            reorder_point: 0,
-          }
-        : isNew
-          ? { ...editing, current_stock: editing.opening_stock }
-          : editing;
-    await upsertItem(normalized);
-    setEditing(null);
+    try {
+      const safeId = assertSafeDocId(editing.item_id, 'รหัสสินค้า/บริการ');
+      if (isNew && dataset.items.some((it) => it.item_id === safeId)) {
+        notify('error', `รหัส ${safeId} มีอยู่แล้ว กรุณาใช้รหัสอื่น`);
+        return;
+      }
+      const cleanSelling = Math.max(0, Number(editing.selling_price) || 0);
+      const cleanCost = Math.max(0, Number(editing.cost_price) || 0);
+      const cleanOpening = Math.max(0, Math.round(editing.opening_stock || 0));
+      const cleanReorder = Math.max(0, Math.round(editing.reorder_point || 0));
+
+      const normalized: Item =
+        editing.item_type === 'Service'
+          ? {
+              ...editing,
+              item_id: safeId,
+              selling_price: cleanSelling,
+              cost_price: cleanCost,
+              opening_stock: 0,
+              current_stock: 0,
+              reorder_point: 0,
+            }
+          : {
+              ...editing,
+              item_id: safeId,
+              selling_price: cleanSelling,
+              cost_price: cleanCost,
+              opening_stock: cleanOpening,
+              current_stock: isNew
+                ? cleanOpening
+                : Math.max(0, editing.current_stock),
+              reorder_point: cleanReorder,
+            };
+
+      setSavingItem(true);
+      const ok = await upsertItem(normalized);
+      if (ok) setEditing(null);
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof Error ? err.message : 'รหัสสินค้า/บริการไม่ถูกต้อง',
+      );
+    } finally {
+      setSavingItem(false);
+    }
   };
 
   const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!stockModalItem) return;
-    await adjustStock(
-      stockModalItem.item_id,
-      adjDirection,
-      adjQty,
-      dataset.settings.demoAsOfDate || getTodayYmd(),
-      adjNote,
-    );
-    setStockModalItem(null);
+    if (!stockModalItem || adjusting) return;
+    setAdjusting(true);
+    try {
+      const effectiveDate =
+        storageMode === 'demo' && dataset.settings.demoAsOfDate
+          ? dataset.settings.demoAsOfDate
+          : getTodayYmd();
+      const ok = await adjustStock(
+        stockModalItem.item_id,
+        adjDirection,
+        adjQty,
+        effectiveDate,
+        adjNote,
+      );
+      if (ok) setStockModalItem(null);
+    } finally {
+      setAdjusting(false);
+    }
   };
+
+  const sortedStockLedger = [...dataset.stockLedger].sort(
+    (a, b) => b.date.localeCompare(a.date) || b.move_id.localeCompare(a.move_id),
+  );
+
+  const deleteDocRefCount = confirmDelete
+    ? dataset.documents.filter((d) =>
+        d.items.some((l) => l.item_id === confirmDelete.item_id),
+      ).length
+    : 0;
 
   return (
     <div className="space-y-5">
@@ -169,7 +235,7 @@ export const ItemsPage: React.FC = () => {
                     </>
                   )}
                   <td className="p-3 text-right space-x-1 whitespace-nowrap">
-                    {item.item_type === 'Product' && (
+                    {isRetail && item.item_type === 'Product' && (
                       <button
                         type="button"
                         onClick={() => {
@@ -196,7 +262,7 @@ export const ItemsPage: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => void deleteItem(item.item_id)}
+                      onClick={() => setConfirmDelete(item)}
                       className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -231,7 +297,7 @@ export const ItemsPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {[...dataset.stockLedger].reverse().map((m) => (
+                {sortedStockLedger.map((m) => (
                   <tr key={m.move_id} className="border-b border-slate-100">
                     <td className="py-1.5 font-mono text-slate-700">{m.move_id}</td>
                     <td className="py-1.5">{formatThaiDate(m.date)}</td>
@@ -353,7 +419,7 @@ export const ItemsPage: React.FC = () => {
                     onChange={(e) =>
                       setEditing({
                         ...editing,
-                        selling_price: Number(e.target.value) || 0,
+                        selling_price: Math.max(0, Number(e.target.value) || 0),
                       })
                     }
                     className="w-full rounded-lg border border-slate-300 px-3 py-2"
@@ -372,7 +438,7 @@ export const ItemsPage: React.FC = () => {
                     onChange={(e) =>
                       setEditing({
                         ...editing,
-                        cost_price: Number(e.target.value) || 0,
+                        cost_price: Math.max(0, Number(e.target.value) || 0),
                       })
                     }
                     className="w-full rounded-lg border border-slate-300 px-3 py-2"
@@ -393,7 +459,7 @@ export const ItemsPage: React.FC = () => {
                       onChange={(e) =>
                         setEditing({
                           ...editing,
-                          opening_stock: Number(e.target.value) || 0,
+                          opening_stock: Math.max(0, Number(e.target.value) || 0),
                         })
                       }
                       className="w-full rounded-lg border border-slate-300 px-3 py-2"
@@ -410,7 +476,7 @@ export const ItemsPage: React.FC = () => {
                       onChange={(e) =>
                         setEditing({
                           ...editing,
-                          reorder_point: Number(e.target.value) || 0,
+                          reorder_point: Math.max(0, Number(e.target.value) || 0),
                         })
                       }
                       className="w-full rounded-lg border border-slate-300 px-3 py-2"
@@ -421,6 +487,7 @@ export const ItemsPage: React.FC = () => {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={savingItem}
                   onClick={() => setEditing(null)}
                   className="px-4 py-2 rounded-lg border border-slate-300"
                 >
@@ -428,9 +495,10 @@ export const ItemsPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-brand-emerald text-white font-semibold"
+                  disabled={savingItem}
+                  className="px-4 py-2 rounded-lg bg-brand-emerald text-white font-semibold disabled:opacity-50"
                 >
-                  บันทึกรายการ
+                  {savingItem ? 'กำลังบันทึก...' : 'บันทึกรายการ'}
                 </button>
               </div>
             </form>
@@ -448,6 +516,7 @@ export const ItemsPage: React.FC = () => {
               </h3>
               <button
                 type="button"
+                disabled={adjusting}
                 onClick={() => setStockModalItem(null)}
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
@@ -486,7 +555,9 @@ export const ItemsPage: React.FC = () => {
                     min={1}
                     required
                     value={adjQty}
-                    onChange={(e) => setAdjQty(Number(e.target.value) || 0)}
+                    onChange={(e) =>
+                      setAdjQty(Math.max(1, Number(e.target.value) || 0))
+                    }
                     className="w-full rounded-lg border border-slate-300 px-3 py-2"
                   />
                 </div>
@@ -506,6 +577,7 @@ export const ItemsPage: React.FC = () => {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={adjusting}
                   onClick={() => setStockModalItem(null)}
                   className="px-4 py-2 rounded-lg border border-slate-300"
                 >
@@ -513,15 +585,42 @@ export const ItemsPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-brand-navy text-white font-semibold"
+                  disabled={adjusting}
+                  className="px-4 py-2 rounded-lg bg-brand-navy text-white font-semibold disabled:opacity-50"
                 >
-                  บันทึกสต็อก (Audit Trail)
+                  {adjusting ? 'กำลังบันทึก...' : 'บันทึกสต็อก (Audit Trail)'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        title="ยืนยันลบสินค้า/บริการ"
+        message={
+          confirmDelete
+            ? `ต้องการลบ "${confirmDelete.name}" (${confirmDelete.item_id}) ใช่หรือไม่?` +
+              (confirmDelete.item_type === 'Product' &&
+              confirmDelete.current_stock > 0
+                ? `\n• สินค้านี้ยังมีสต็อกคงเหลือ ${confirmDelete.current_stock} ${confirmDelete.unit}`
+                : '') +
+              (deleteDocRefCount > 0
+                ? `\n• สินค้า/บริการนี้ถูกใช้ในเอกสารแล้ว ${deleteDocRefCount} ฉบับ`
+                : '')
+            : ''
+        }
+        confirmLabel="ลบรายการ"
+        variant="danger"
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={async () => {
+          if (confirmDelete) {
+            await deleteItem(confirmDelete.item_id);
+          }
+          setConfirmDelete(null);
+        }}
+      />
     </div>
   );
 };

@@ -38,18 +38,20 @@ service cloud.firestore {
     function isValidSettings(data) {
       return isNonEmptyString(data.shopName)
         && (data.businessMode in ['service', 'retail'])
-        && (!('defaultWhtRate' in data) || isNonNegativeNumber(data.defaultWhtRate))
+        && (!('defaultWhtRate' in data) || (isNonNegativeNumber(data.defaultWhtRate) && data.defaultWhtRate <= 1))
         && (!('vatRegistered' in data) || data.vatRegistered is bool);
     }
 
-    function isValidCustomer(data) {
+    function isValidCustomer(data, customerId) {
       return isNonEmptyString(data.customer_id)
+        && data.customer_id == customerId
         && isNonEmptyString(data.name)
         && (data.customer_type in ['B2B', 'SME', 'Retail', 'Platform']);
     }
 
-    function isValidItem(data) {
+    function isValidItem(data, itemId) {
       return isNonEmptyString(data.item_id)
+        && data.item_id == itemId
         && isNonEmptyString(data.name)
         && (data.item_type in ['Service', 'Product'])
         && isString(data.unit)
@@ -60,8 +62,9 @@ service cloud.firestore {
         && (!('reorder_point' in data) || isNonNegativeNumber(data.reorder_point));
     }
 
-    function isValidDocument(data) {
+    function isValidDocument(data, docId) {
       return isNonEmptyString(data.doc_id)
+        && data.doc_id == docId
         && (data.doc_type in ['QT', 'INV'])
         && isNonEmptyString(data.date)
         && isNonEmptyString(data.customer_id)
@@ -69,14 +72,16 @@ service cloud.firestore {
         && (data.items is list)
         && isNonNegativeNumber(data.gross_amount)
         && isNonNegativeNumber(data.wht_rate)
+        && data.wht_rate <= 1
         && isNonNegativeNumber(data.wht_amount)
-        && isNumber(data.net_receivable)
+        && isNonNegativeNumber(data.net_receivable)
         && (data.status in ['Draft', 'Submitted', 'Paid', 'Cancelled'])
         && (!('stock_deducted' in data) || data.stock_deducted is bool);
     }
 
-    function isValidLedgerEntry(data) {
+    function isValidLedgerEntry(data, entryId) {
       return isNonEmptyString(data.entry_id)
+        && data.entry_id == entryId
         && isNonEmptyString(data.date)
         && (data.type in ['INCOME', 'EXPENSE'])
         && isNonEmptyString(data.category)
@@ -85,8 +90,9 @@ service cloud.firestore {
         && (data.status in ['Paid', 'Submitted']);
     }
 
-    function isValidStockLedgerEntry(data) {
+    function isValidStockLedgerEntry(data, moveId) {
       return isNonEmptyString(data.move_id)
+        && data.move_id == moveId
         && isNonEmptyString(data.date)
         && isNonEmptyString(data.item_id)
         && isNonEmptyString(data.doc_ref)
@@ -97,8 +103,9 @@ service cloud.firestore {
 
     // --- User-Scoped Subcollections ---
     match /users/{userId} {
-      // ป้องกันการอ่าน/เขียนเอกสารระดับ users/{userId} โดยตรงจากผู้อื่น
-      allow read, write: if isOwner(userId);
+      // อนุญาตอ่านโปรไฟล์ระดับ root แต่บังคับให้เขียนผ่าน subcollections ที่ผ่าน validation เท่านั้น
+      allow read: if isOwner(userId);
+      allow write: if false;
 
       // 1. ตั้งค่าร้านค้าและโหมดธุรกิจ (settings/profile)
       match /settings/{settingId} {
@@ -110,35 +117,35 @@ service cloud.firestore {
       // 2. ฐานข้อมูลลูกค้า / ช่องทางขาย (customers)
       match /customers/{customerId} {
         allow read: if isOwner(userId);
-        allow create, update: if isOwner(userId) && isValidCustomer(request.resource.data);
+        allow create, update: if isOwner(userId) && isValidCustomer(request.resource.data, customerId);
         allow delete: if isOwner(userId);
       }
 
       // 3. รายการสินค้า / แพ็กเกจบริการ (items)
       match /items/{itemId} {
         allow read: if isOwner(userId);
-        allow create, update: if isOwner(userId) && isValidItem(request.resource.data);
+        allow create, update: if isOwner(userId) && isValidItem(request.resource.data, itemId);
         allow delete: if isOwner(userId);
       }
 
       // 4. ใบเสนอราคาและใบแจ้งหนี้/ออเดอร์ (documents)
       match /documents/{docId} {
         allow read: if isOwner(userId);
-        allow create, update: if isOwner(userId) && isValidDocument(request.resource.data);
+        allow create, update: if isOwner(userId) && isValidDocument(request.resource.data, docId);
         allow delete: if isOwner(userId);
       }
 
       // 5. สมุดบัญชีรายรับ-รายจ่าย (ledger)
       match /ledger/{entryId} {
         allow read: if isOwner(userId);
-        allow create, update: if isOwner(userId) && isValidLedgerEntry(request.resource.data);
+        allow create, update: if isOwner(userId) && isValidLedgerEntry(request.resource.data, entryId);
         allow delete: if isOwner(userId);
       }
 
       // 6. ประวัติเคลื่อนไหวสต็อกสินค้าแบบ Append-only (stock_ledger)
       match /stock_ledger/{moveId} {
         allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidStockLedgerEntry(request.resource.data);
+        allow create: if isOwner(userId) && isValidStockLedgerEntry(request.resource.data, moveId);
         // ไม่อนุญาตให้แก้ไขประวัติสต็อกย้อนหลังเพื่อรักษา Audit Trail (อนุญาต delete เฉพาะเจ้าของกรณี Reset ข้อมูลฝึกอบรม)
         allow update: if false;
         allow delete: if isOwner(userId);

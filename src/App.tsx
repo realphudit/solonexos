@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, Lock, X } from 'lucide-react';
 import { SoloNexProvider, useSoloNex } from './context/SoloNexContext';
 import { Sidebar } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
@@ -16,8 +16,10 @@ import { SettingsPage } from './pages/SettingsPage';
 const AppShell: React.FC = () => {
   const {
     activePage,
+    setActivePage,
     dataset,
-    loading,
+    initialLoading,
+    needsLiveAuth,
     toast,
     dismissToast,
     printTarget,
@@ -79,8 +81,26 @@ const AppShell: React.FC = () => {
             onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
           />
 
-          <main className="flex-1 p-4 lg:p-6 max-w-7xl w-full mx-auto">
-            {loading ? (
+          <main className="flex-1 p-4 lg:p-6 max-w-7xl w-full mx-auto space-y-4">
+            {needsLiveAuth && activePage !== 'settings' && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    คุณอยู่ในโหมด <strong>Live Firebase</strong> แต่ยังไม่ได้เข้าสู่ระบบ — ระบบจะยังไม่บันทึกข้อมูลจนกว่าจะ Sign-In เพื่อความปลอดภัย
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActivePage('settings')}
+                  className="px-3 py-1.5 rounded-lg bg-brand-navy text-white font-semibold hover:bg-brand-navy-dark"
+                >
+                  ไปหน้าเข้าสู่ระบบ
+                </button>
+              </div>
+            )}
+
+            {initialLoading ? (
               <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500">
                 กำลังโหลดข้อมูล SoloNexOS...
               </div>

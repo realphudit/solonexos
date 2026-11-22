@@ -44,7 +44,7 @@ export const AlertsPanel: React.FC<{
                 </div>
                 <div className="text-amber-800 truncate">{inv.customer_name}</div>
                 <div className="text-[11px] text-amber-700 mt-0.5">
-                  ออกบิล {formatThaiDate(inv.date)} · ค้างแล้ว {inv.days_outstanding} วัน
+                  ออกบิล {formatThaiDate(inv.date)} · เลยกำหนด {inv.days_past_due} วัน (รวม {inv.days_outstanding} วัน)
                 </div>
               </div>
             ))}
