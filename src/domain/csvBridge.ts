@@ -1,0 +1,284 @@
+import Papa from 'papaparse';
+import type {
+  Customer,
+  CustomerType,
+  Item,
+  ItemType,
+  LedgerEntry,
+  LedgerStatus,
+  LedgerType,
+} from '../types/solonexos';
+
+export const UTF8_BOM = '\uFEFF';
+
+export const CUSTOMERS_HEADERS = [
+  'customer_id',
+  'name',
+  'customer_type',
+  'phone',
+  'email',
+  'province',
+  'tax_id',
+  'notes',
+] as const;
+
+export const ITEMS_HEADERS = [
+  'item_id',
+  'name',
+  'item_type',
+  'unit',
+  'selling_price',
+  'cost_price',
+  'opening_stock',
+  'reorder_point',
+] as const;
+
+export const LEDGER_HEADERS = [
+  'entry_id',
+  'date',
+  'type',
+  'category',
+  'doc_ref',
+  'customer_id',
+  'description',
+  'amount',
+  'wht_amount',
+  'status',
+  'note',
+] as const;
+
+const VALID_CUSTOMER_TYPES: ReadonlySet<string> = new Set([
+  'B2B',
+  'SME',
+  'Retail',
+  'Platform',
+]);
+const VALID_ITEM_TYPES: ReadonlySet<string> = new Set(['Service', 'Product']);
+const VALID_LEDGER_TYPES: ReadonlySet<string> = new Set(['INCOME', 'EXPENSE']);
+const VALID_LEDGER_STATUS: ReadonlySet<string> = new Set([
+  'Paid',
+  'Submitted',
+]);
+
+function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function parseAndValidateCsv(
+  rawCsv: string,
+  expectedHeaders: readonly string[],
+  entityLabel: string,
+): Record<string, string>[] {
+  const cleanText = stripBom(rawCsv).trim();
+  if (!cleanText) {
+    throw new Error(`ไฟล์ ${entityLabel} ว่างเปล่า กรุณาตรวจสอบข้อมูล`);
+  }
+
+  const parsed = Papa.parse<Record<string, string>>(cleanText, {
+    header: true,
+    skipEmptyLines: 'greedy',
+    transformHeader: (h) => h.trim(),
+  });
+
+  if (parsed.errors.length > 0 && parsed.data.length === 0) {
+    throw new Error(
+      `ไม่สามารถอ่านไฟล์ CSV (${entityLabel}): ${parsed.errors[0].message}`,
+    );
+  }
+
+  const actualHeaders = parsed.meta.fields ?? [];
+  const missing = expectedHeaders.filter((h) => !actualHeaders.includes(h));
+  const extra = actualHeaders.filter((h) => !expectedHeaders.includes(h));
+
+  if (
+    missing.length > 0 ||
+    extra.length > 0 ||
+    actualHeaders.length !== expectedHeaders.length
+  ) {
+    throw new Error(
+      `หัวคอลัมน์ไฟล์ ${entityLabel} ไม่ตรงมาตรฐาน SoloNexOS (ต้องมี ${expectedHeaders.length} คอลัมน์: ${expectedHeaders.join(', ')})` +
+        (missing.length ? ` | ขาด: ${missing.join(', ')}` : '') +
+        (extra.length ? ` | เกิน: ${extra.join(', ')}` : ''),
+    );
+  }
+
+  return parsed.data;
+}
+
+function toNonNegativeNumber(raw: string | undefined, fallback = 0): number {
+  const cleaned = String(raw ?? '')
+    .replace(/,/g, '')
+    .trim();
+  if (!cleaned) return fallback;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new Error(`ค่าตัวเลขไม่ถูกต้องหรือติดลบ: "${raw}"`);
+  }
+  return num;
+}
+
+export function parseCustomersCsv(rawCsv: string): Customer[] {
+  const rows = parseAndValidateCsv(rawCsv, CUSTOMERS_HEADERS, 'customers.csv');
+  return rows.map((row, idx) => {
+    const lineNo = idx + 2;
+    const customer_id = (row.customer_id ?? '').trim();
+    const name = (row.name ?? '').trim();
+    const customer_type = (row.customer_type ?? '').trim();
+    if (!customer_id || !name) {
+      throw new Error(`customers.csv แถวที่ ${lineNo}: customer_id และ name ห้ามว่าง`);
+    }
+    if (!VALID_CUSTOMER_TYPES.has(customer_type)) {
+      throw new Error(
+        `customers.csv แถวที่ ${lineNo}: customer_type "${customer_type}" ต้องเป็น B2B, SME, Retail หรือ Platform`,
+      );
+    }
+    return {
+      customer_id,
+      name,
+      customer_type: customer_type as CustomerType,
+      phone: (row.phone ?? '').trim(),
+      email: (row.email ?? '').trim(),
+      province: (row.province ?? '').trim(),
+      tax_id: (row.tax_id ?? '').trim(),
+      notes: (row.notes ?? '').trim(),
+    };
+  });
+}
+
+export function parseItemsCsv(rawCsv: string): Item[] {
+  const rows = parseAndValidateCsv(rawCsv, ITEMS_HEADERS, 'items.csv');
+  return rows.map((row, idx) => {
+    const lineNo = idx + 2;
+    const item_id = (row.item_id ?? '').trim();
+    const name = (row.name ?? '').trim();
+    const item_type = (row.item_type ?? '').trim();
+    if (!item_id || !name) {
+      throw new Error(`items.csv แถวที่ ${lineNo}: item_id และ name ห้ามว่าง`);
+    }
+    if (!VALID_ITEM_TYPES.has(item_type)) {
+      throw new Error(
+        `items.csv แถวที่ ${lineNo}: item_type "${item_type}" ต้องเป็น Service หรือ Product`,
+      );
+    }
+    const openingStock = Math.round(toNonNegativeNumber(row.opening_stock, 0));
+    const reorderPoint = Math.round(toNonNegativeNumber(row.reorder_point, 0));
+    return {
+      item_id,
+      name,
+      item_type: item_type as ItemType,
+      unit: (row.unit ?? '').trim() || 'หน่วย',
+      selling_price: toNonNegativeNumber(row.selling_price, 0),
+      cost_price: toNonNegativeNumber(row.cost_price, 0),
+      opening_stock: item_type === 'Service' ? 0 : openingStock,
+      current_stock: item_type === 'Service' ? 0 : openingStock,
+      reorder_point: item_type === 'Service' ? 0 : reorderPoint,
+    };
+  });
+}
+
+export function parseLedgerCsv(rawCsv: string): LedgerEntry[] {
+  const rows = parseAndValidateCsv(rawCsv, LEDGER_HEADERS, 'ledger.csv');
+  return rows.map((row, idx) => {
+    const lineNo = idx + 2;
+    const entry_id = (row.entry_id ?? '').trim();
+    const date = (row.date ?? '').trim();
+    const type = (row.type ?? '').trim();
+    const category = (row.category ?? '').trim();
+    const status = (row.status ?? '').trim();
+
+    if (!entry_id || !date || !category) {
+      throw new Error(
+        `ledger.csv แถวที่ ${lineNo}: entry_id, date และ category ห้ามว่าง`,
+      );
+    }
+    if (!VALID_LEDGER_TYPES.has(type)) {
+      throw new Error(
+        `ledger.csv แถวที่ ${lineNo}: type "${type}" ต้องเป็น INCOME หรือ EXPENSE`,
+      );
+    }
+    if (!VALID_LEDGER_STATUS.has(status)) {
+      throw new Error(
+        `ledger.csv แถวที่ ${lineNo}: status "${status}" ต้องเป็น Paid หรือ Submitted`,
+      );
+    }
+
+    return {
+      entry_id,
+      date,
+      type: type as LedgerType,
+      category,
+      doc_ref: (row.doc_ref ?? '').trim(),
+      customer_id: (row.customer_id ?? '').trim(),
+      description: (row.description ?? '').trim(),
+      amount: toNonNegativeNumber(row.amount, 0),
+      wht_amount: toNonNegativeNumber(row.wht_amount, 0),
+      status: status as LedgerStatus,
+      note: (row.note ?? '').trim(),
+    };
+  });
+}
+
+function unparseWithBom(
+  fields: readonly string[],
+  rows: (string | number)[][],
+): string {
+  const csvBody = Papa.unparse(
+    {
+      fields: [...fields],
+      data: rows,
+    },
+    { newline: '\r\n' },
+  );
+  return `${UTF8_BOM}${csvBody}\r\n`;
+}
+
+export function exportCustomersCsv(customers: Customer[]): string {
+  return unparseWithBom(
+    CUSTOMERS_HEADERS,
+    customers.map((c) => [
+      c.customer_id,
+      c.name,
+      c.customer_type,
+      c.phone,
+      c.email,
+      c.province,
+      c.tax_id,
+      c.notes,
+    ]),
+  );
+}
+
+export function exportItemsCsv(items: Item[]): string {
+  return unparseWithBom(
+    ITEMS_HEADERS,
+    items.map((it) => [
+      it.item_id,
+      it.name,
+      it.item_type,
+      it.unit,
+      it.selling_price.toFixed(2),
+      it.cost_price.toFixed(2),
+      it.current_stock,
+      it.reorder_point,
+    ]),
+  );
+}
+
+export function exportLedgerCsv(ledger: LedgerEntry[]): string {
+  return unparseWithBom(
+    LEDGER_HEADERS,
+    ledger.map((e) => [
+      e.entry_id,
+      e.date,
+      e.type,
+      e.category,
+      e.doc_ref,
+      e.customer_id,
+      e.description,
+      e.amount.toFixed(2),
+      e.wht_amount.toFixed(2),
+      e.status,
+      e.note,
+    ]),
+  );
+}

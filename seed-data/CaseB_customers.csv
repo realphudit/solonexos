@@ -1,0 +1,7 @@
+﻿customer_id,name,customer_type,phone,email,province,tax_id,notes
+CUST-B01,บัญชีร้าน TikTok Shop (Isan Craft Official),Platform,081-990-1101,tiktok@isancraft.shop,มหาสารคาม,,ช่องทางหลัก ค่า GP/ธรรมเนียมแพลตฟอร์มเฉลี่ย 8%
+CUST-B02,บัญชีร้าน Shopee (Isan Craft & Snack),Platform,081-990-1101,shopee@isancraft.shop,มหาสารคาม,,ค่า GP/ธรรมเนียมแพลตฟอร์มเฉลี่ย 10%
+CUST-B03,ลูกค้าปลีก LINE OA (@isancraft),Retail,081-990-1101,line@isancraft.shop,มหาสารคาม,,โอนตรงไม่มี GP แพลตฟอร์ม
+CUST-B04,คาเฟ่ ริมชี มหาสารคาม (ฝากขาย B2B),B2B,084-223-7788,rimchee.cafe@gmail.com,มหาสารคาม,3440100123456,รับส่งราคาปลีก-ส่ง เครดิต 15 วัน
+CUST-B05,ร้านของฝาก บ้านนาขอนแก่น,B2B,085-667-9900,baanna.gift@gmail.com,ขอนแก่น,0403560002211,สั่งล็อตใหญ่เป็นประจำทุกเดือน
+CUST-B06,โรงแรม พันธุ์ไม้ ร้อยเอ็ด (ชุดรับรอง),B2B,043-519-880,procure@phanmaihotel.com,ร้อยเอ็ด,0455561005544,จัดชุดของว่างรับรองลูกค้า

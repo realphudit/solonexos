@@ -1,0 +1,327 @@
+import React, { useState } from 'react';
+import { Plus, Trash2, X } from 'lucide-react';
+import { useSoloNex } from '../context/SoloNexContext';
+import { getTodayYmd, isSyntheticSummaryExpense } from '../domain/calculations';
+import { generateNextId } from '../domain/documentLifecycle';
+import { formatThaiDate, formatThb } from '../domain/formatters';
+import { StatusBadge } from '../components/common/StatusBadge';
+import type { LedgerEntry, LedgerType } from '../types/solonexos';
+
+const EXPENSE_CATEGORIES = [
+  'ซอฟต์แวร์และ AI Tools',
+  'ค่าจ้างฟรีแลนซ์เสริม',
+  'ค่าโฆษณาออนไลน์',
+  'ค่าสถานที่และสาธารณูปโภค',
+  'บรรจุภัณฑ์และวัสดุแพ็ก',
+  'ค่าขนส่งเข้าคลัง',
+  'ค่าเดินทางพบลูกค้า',
+  'ค่าวิชาชีพบัญชี',
+  'ค่าใช้จ่ายอื่นๆ',
+];
+
+export const LedgerPage: React.FC = () => {
+  const { dataset, addLedgerEntry, deleteLedgerEntry } = useSoloNex();
+  const [filterType, setFilterType] = useState<'ALL' | LedgerType>('ALL');
+  const [showAdd, setShowAdd] = useState(false);
+
+  const [entryDate, setEntryDate] = useState(
+    dataset.settings.demoAsOfDate || getTodayYmd(),
+  );
+  const [category, setCategory] = useState(EXPENSE_CATEGORIES[0]);
+  const [description, setDescription] = useState('');
+  const [amount, setAmount] = useState<number>(0);
+  const [note, setNote] = useState('');
+
+  const filtered = dataset.ledger.filter((e) => {
+    if (isSyntheticSummaryExpense(e)) return false;
+    return filterType === 'ALL' || e.type === filterType;
+  });
+
+  const totalIncome = dataset.ledger
+    .filter((e) => e.type === 'INCOME')
+    .reduce((s, e) => s + e.amount, 0);
+  const totalWht = dataset.ledger
+    .filter((e) => e.type === 'INCOME')
+    .reduce((s, e) => s + (e.wht_amount || 0), 0);
+  const totalExpense = dataset.ledger
+    .filter((e) => e.type === 'EXPENSE' && !isSyntheticSummaryExpense(e))
+    .reduce((s, e) => s + e.amount, 0);
+
+  const handleAddExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const nextId = generateNextId(
+      'LED-EXP-',
+      dataset.ledger.map((l) => l.entry_id),
+    );
+    const entry: LedgerEntry = {
+      entry_id: nextId,
+      date: entryDate,
+      type: 'EXPENSE',
+      category,
+      doc_ref: nextId,
+      customer_id: '',
+      description: description.trim() || category,
+      amount: Math.max(0, Number(amount) || 0),
+      wht_amount: 0,
+      status: 'Paid',
+      note: note.trim() || 'บันทึกรายจ่ายดำเนินงาน',
+    };
+    await addLedgerEntry(entry);
+    setDescription('');
+    setAmount(0);
+    setNote('');
+    setShowAdd(false);
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-heading text-xl font-bold text-slate-900">
+            สมุดบัญชีรายรับ-รายจ่าย และภาษีถูกหัก ณ ที่จ่าย (Ledger)
+          </h2>
+          <p className="text-xs text-slate-500">
+            รายรับจะลงบัญชีอัตโนมัติเมื่อ Submit ใบแจ้งหนี้ · บันทึกค่าใช้จ่ายดำเนินงาน (OpEx) ได้ที่นี่
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowAdd(true)}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-navy text-white text-xs font-semibold hover:bg-brand-navy-dark shadow-sm"
+        >
+          <Plus className="w-4 h-4" /> บันทึกรายจ่าย (OpEx)
+        </button>
+      </div>
+
+      {/* Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+          <div className="text-xs text-slate-500">รวมรายรับในสมุดบัญชี (INCOME)</div>
+          <div className="font-heading text-lg font-bold text-brand-emerald mt-1">
+            +฿{formatThb(totalIncome)}
+          </div>
+        </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+          <div className="text-xs text-slate-500">รวมค่าใช้จ่ายดำเนินงาน (OpEx)</div>
+          <div className="font-heading text-lg font-bold text-rose-600 mt-1">
+            -฿{formatThb(totalExpense)}
+          </div>
+        </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+          <div className="text-xs text-slate-500">ภาษีถูกหัก ณ ที่จ่ายสะสม (WHT)</div>
+          <div className="font-heading text-lg font-bold text-amber-700 mt-1">
+            ฿{formatThb(totalWht)}
+          </div>
+        </div>
+      </div>
+
+      {/* Filter */}
+      <div className="flex gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-sm text-xs">
+        {[
+          { id: 'ALL', label: 'ทั้งหมด' },
+          { id: 'INCOME', label: 'เฉพาะรายรับ (INCOME)' },
+          { id: 'EXPENSE', label: 'เฉพาะรายจ่าย (EXPENSE)' },
+        ].map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            onClick={() => setFilterType(f.id as 'ALL' | LedgerType)}
+            className={`px-3 py-1.5 rounded-lg font-semibold ${
+              filterType === f.id
+                ? 'bg-brand-navy text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Table */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <th className="p-3 text-left">รหัส</th>
+              <th className="p-3 text-left">วันที่</th>
+              <th className="p-3 text-center">ประเภท</th>
+              <th className="p-3 text-left">หมวดหมู่ / อ้างอิง</th>
+              <th className="p-3 text-left">รายละเอียด</th>
+              <th className="p-3 text-right">จำนวนเงิน</th>
+              <th className="p-3 text-right">WHT</th>
+              <th className="p-3 text-center">สถานะ</th>
+              <th className="p-3 text-right">ลบ</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.map((entry) => (
+              <tr key={entry.entry_id} className="border-b border-slate-100 hover:bg-slate-50/70">
+                <td className="p-3 font-mono text-slate-700 whitespace-nowrap">
+                  {entry.entry_id}
+                </td>
+                <td className="p-3 whitespace-nowrap">{formatThaiDate(entry.date)}</td>
+                <td className="p-3 text-center">
+                  <span
+                    className={`px-2 py-0.5 rounded-full font-bold text-[11px] ${
+                      entry.type === 'INCOME'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-rose-100 text-rose-800'
+                    }`}
+                  >
+                    {entry.type}
+                  </span>
+                </td>
+                <td className="p-3">
+                  <div className="font-semibold text-slate-800">{entry.category}</div>
+                  {entry.doc_ref && (
+                    <div className="text-[11px] font-mono text-slate-400">
+                      Ref: {entry.doc_ref}
+                    </div>
+                  )}
+                </td>
+                <td className="p-3 text-slate-700 max-w-sm">
+                  <div>{entry.description}</div>
+                  {entry.note && (
+                    <div className="text-[11px] text-slate-400">{entry.note}</div>
+                  )}
+                </td>
+                <td
+                  className={`p-3 text-right font-bold whitespace-nowrap ${
+                    entry.type === 'INCOME' ? 'text-brand-emerald' : 'text-rose-600'
+                  }`}
+                >
+                  {entry.type === 'INCOME' ? '+' : '-'}฿{formatThb(entry.amount)}
+                </td>
+                <td className="p-3 text-right text-amber-700 whitespace-nowrap">
+                  {entry.wht_amount > 0 ? `฿${formatThb(entry.wht_amount)}` : '-'}
+                </td>
+                <td className="p-3 text-center">
+                  <StatusBadge status={entry.status} />
+                </td>
+                <td className="p-3 text-right">
+                  {entry.type === 'EXPENSE' ? (
+                    <button
+                      type="button"
+                      onClick={() => void deleteLedgerEntry(entry.entry_id)}
+                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
+                      title="ลบรายจ่าย"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <span className="text-[10px] text-slate-300">Auto</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Add Expense Modal */}
+      {showAdd && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-heading font-bold text-base text-brand-navy">
+                บันทึกรายจ่ายดำเนินงาน (OpEx)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAdd(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleAddExpense} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">
+                    วันที่จ่ายเงิน
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={entryDate}
+                    onChange={(e) => setEntryDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">
+                    จำนวนเงิน (บาท)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    step="0.01"
+                    required
+                    value={amount || ''}
+                    onChange={(e) => setAmount(Number(e.target.value) || 0)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">
+                  หมวดหมู่ค่าใช้จ่าย
+                </label>
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                >
+                  {EXPENSE_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">
+                  รายละเอียด
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="เช่น ค่าเช่าเครื่องมือ AI / ค่ากล่องพัสดุ"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">
+                  หมายเหตุเพิ่มเติม
+                </label>
+                <input
+                  type="text"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAdd(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-brand-navy text-white font-semibold"
+                >
+                  บันทึกรายจ่าย
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

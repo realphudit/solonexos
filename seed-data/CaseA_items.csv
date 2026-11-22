@@ -1,0 +1,6 @@
+﻿item_id,name,item_type,unit,selling_price,cost_price,opening_stock,reorder_point
+SRV-01,ออกแบบ Branding & Logo Package,Service,แพ็กเกจ,15000.00,3000.00,0,0
+SRV-02,ผลิตวิดีโอสั้น (Reels/TikTok) ชุด 4 คลิป,Service,ชุด,12000.00,2500.00,0,0
+SRV-03,ดูแลคอนเทนต์และยิงแอดรายเดือน,Service,เดือน,10000.00,1000.00,0,0
+SRV-04,ออกแบบ Banner & Social Media Set (10 ภาพ),Service,ชุด,6500.00,800.00,0,0
+SRV-05,จัดทำหน้าเว็บขายสินค้า (Landing Page),Service,เว็บไซต์,18000.00,3500.00,0,0

@@ -1,0 +1,23 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+coverage/
+
+# Local environment secrets (never commit real Firebase keys)
+.env
+.env.local
+.env.*.local
+
+# Firebase CLI cache
+.firebase/
+firebase-debug.log
+firestore-debug.log
+
+# OS & editor clutter
+desktop.ini
+Desktop.ini
+Thumbs.db
+.DS_Store
+*.log
+.vscode/*
+!.vscode/extensions.json
