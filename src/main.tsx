@@ -8,3 +8,15 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <App />
   </React.StrictMode>,
 );
+
+if (
+  import.meta.env.PROD &&
+  'serviceWorker' in navigator &&
+  window.location.protocol !== 'file:'
+) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {
+      // Silent fallback when running in restricted preview / local environments
+    });
+  });
+}

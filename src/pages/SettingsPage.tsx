@@ -2,19 +2,25 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   Cloud,
+  Download,
   KeyRound,
   LogOut,
+  MonitorSmartphone,
   Save,
   Shield,
   Sparkles,
   Trash2,
   UserPlus,
   Users,
+  WifiOff,
 } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { PwaInstallModal } from '../components/common/PwaInstallModal';
 import { PromptPayQrCard } from '../components/common/PromptPayQrCard';
+import { usePwaInstall } from '../hooks/usePwaInstall';
 import {
   ALL_PERMISSIONS,
   PERMISSION_LABELS_TH,
@@ -100,6 +106,16 @@ export const SettingsPage: React.FC = () => {
   const [newMemberRole, setNewMemberRole] = useState<WorkspaceRole>('staff');
   const [newMemberUid, setNewMemberUid] = useState('');
   const [orgIdInput, setOrgIdInput] = useState(orgWorkspaceId);
+  const [pwaModalOpen, setPwaModalOpen] = useState(false);
+  const pwa = usePwaInstall();
+
+  const handleInstallPwa = async () => {
+    if (pwa.canNativeInstall) {
+      const outcome = await pwa.triggerInstall();
+      if (outcome === 'accepted') return;
+    }
+    setPwaModalOpen(true);
+  };
 
   useEffect(() => {
     setOrgIdInput(orgWorkspaceId);
@@ -186,6 +202,50 @@ export const SettingsPage: React.FC = () => {
           ปรับโหมดธุรกิจ (Service / Retail), ข้อมูลหัวบิล และตั้งค่า Cloud Firestore + Auth โดยไม่ต้องใช้บัตรเครดิต
         </p>
       </div>
+
+      {/* PWA Install & Offline Card */}
+      <section className="bg-gradient-to-r from-brand-navy/5 to-emerald-50 rounded-xl border border-brand-navy/20 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-xl bg-brand-navy text-white flex items-center justify-center shrink-0">
+            <MonitorSmartphone className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="font-heading font-bold text-sm text-brand-navy flex flex-wrap items-center gap-2">
+              ติดตั้ง SoloNexOS เป็นแอปบนคอมพิวเตอร์ / มือถือ (PWA Offline)
+              {pwa.isInstalled && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px]">
+                  <CheckCircle2 className="w-3 h-3" /> ติดตั้งเป็น App แล้ว
+                </span>
+              )}
+              {pwa.isOffline && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px]">
+                  <WifiOff className="w-3 h-3" /> Offline Mode
+                </span>
+              )}
+            </div>
+            <p className="text-slate-600 mt-0.5">
+              เปิดใช้งานจากไอคอนหน้า Desktop/มือถือได้ใน 1 คลิก ไม่ต้องผ่านสโตร์ ทำงานบน LocalStorage ได้แม้ไม่มีอินเทอร์เน็ต
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleInstallPwa()}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-emerald text-white font-semibold hover:bg-emerald-700 shrink-0 shadow-sm"
+        >
+          <Download className="w-4 h-4" />
+          {pwa.isInstalled ? 'ดูสถานะ / วิธีติดตั้งบนเครื่องอื่น' : 'ติดตั้ง App / ดูวิธีติดตั้ง'}
+        </button>
+      </section>
+
+      <PwaInstallModal
+        open={pwaModalOpen}
+        isIos={pwa.isIos}
+        isFileProtocol={pwa.isFileProtocol}
+        canNativeInstall={pwa.canNativeInstall}
+        onTriggerNativeInstall={() => void handleInstallPwa()}
+        onClose={() => setPwaModalOpen(false)}
+      />
 
       {/* Shop Profile Form */}
       <form

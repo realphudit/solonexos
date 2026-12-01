@@ -1,16 +1,21 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   Cloud,
   Database,
+  Download,
   Loader2,
   Menu,
   RefreshCw,
   ShieldCheck,
+  WifiOff,
 } from 'lucide-react';
 import { useSoloNex } from '../../context/SoloNexContext';
 import { ROLE_LABELS_TH } from '../../domain/rbac';
+import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { PwaInstallModal } from '../common/PwaInstallModal';
 
 export const Topbar: React.FC<{ onToggleMobileMenu: () => void }> = ({
   onToggleMobileMenu,
@@ -32,6 +37,16 @@ export const Topbar: React.FC<{ onToggleMobileMenu: () => void }> = ({
     orgWorkspaceId,
   } = useSoloNex();
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [pwaModalOpen, setPwaModalOpen] = useState(false);
+  const pwa = usePwaInstall();
+
+  const handleInstallClick = async () => {
+    if (pwa.canNativeInstall) {
+      const outcome = await pwa.triggerInstall();
+      if (outcome === 'accepted') return;
+    }
+    setPwaModalOpen(true);
+  };
 
   return (
     <>
@@ -92,6 +107,16 @@ export const Topbar: React.FC<{ onToggleMobileMenu: () => void }> = ({
                     orgs/{orgWorkspaceId}
                   </span>
                 )}
+                {pwa.isOffline && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">
+                    <WifiOff className="w-3 h-3" /> ทำงานแบบ Offline (LocalStorage)
+                  </span>
+                )}
+                {pwa.isInstalled && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800">
+                    <CheckCircle2 className="w-3 h-3" /> ติดตั้งเป็น App แล้ว
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500">
                 เจ้าของ: {dataset.settings.ownerName || '-'} · เลขผู้เสียภาษี:{' '}
@@ -139,6 +164,18 @@ export const Topbar: React.FC<{ onToggleMobileMenu: () => void }> = ({
               </>
             )}
 
+            {!pwa.isInstalled && (
+              <button
+                type="button"
+                onClick={() => void handleInstallClick()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-brand-emerald text-white hover:bg-emerald-700 shadow-sm transition"
+                title="ติดตั้ง SoloNexOS เป็นแอปบนคอมพิวเตอร์หรือมือถือ"
+              >
+                <Download className="w-3.5 h-3.5" />
+                ติดตั้ง App
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() =>
@@ -176,6 +213,15 @@ export const Topbar: React.FC<{ onToggleMobileMenu: () => void }> = ({
           setConfirmResetOpen(false);
           await resetDemoToSeed();
         }}
+      />
+
+      <PwaInstallModal
+        open={pwaModalOpen}
+        isIos={pwa.isIos}
+        isFileProtocol={pwa.isFileProtocol}
+        canNativeInstall={pwa.canNativeInstall}
+        onTriggerNativeInstall={() => void handleInstallClick()}
+        onClose={() => setPwaModalOpen(false)}
       />
     </>
   );

@@ -60,12 +60,19 @@ npm install
 # 2. รันโหมดพัฒนา (เปิด Demo Mode ได้ทันทีโดยไม่ต้องต่อ Firebase)
 npm run dev
 
-# 3. ตรวจสอบ TypeScript, Unit Tests, Spark Guardrails และ Build Production
+# 3. ตรวจสอบ TypeScript, Unit Tests, Spark Guardrails และ Build Production (PWA)
 npm run typecheck
 npm test
 npm run check:spark
 npm run build
+
+# 4. สร้างไฟล์เดี่ยว Offline USB Kit (dist-offline/index.html — ฟีเจอร์ครบ P0+P1+P2)
+npm run build:offline
 ```
+
+### Installable PWA & Offline USB Kit (สำหรับการฝึกอบรมและใช้งานจริง)
+- **Installable PWA (`npm run build`):** มาพร้อม `manifest.webmanifest`, ไอคอนขนาด `192/512/maskable/apple-touch-icon` และ Service Worker (`sw.js`) แคช Application Shell อัตโนมัติ ทำให้ติดตั้งเป็นไอคอน Desktop/มือถือ (Windows, Mac, iOS, Android) และทำงานบน LocalStorage ได้แม้ไม่มีอินเทอร์เน็ต
+- **Offline USB Single-File (`npm run build:offline`):** รวมทุกอย่างลงไฟล์เดียวที่ `dist-offline/index.html` สำหรับแจกใน USB Flash Drive เพื่อเปิด Demo Mode ได้ทันทีโดยไม่ต้องติดตั้งโปรแกรมหรือพึ่งอินเทอร์เน็ต (Firebase Cloud Auth ใช้ได้ผ่าน `http://localhost` / Hosting)
 
 ### ชุดข้อมูล Demo ในตัวแอป (Reconciled Seed Cases)
 - **Case A — KKN Solo Studio (`service`):** 12 บิล (118,500 บาทรับรู้, ไม่นับ `Draft` `INV-A2701-12` 18,000 บาท), WHT 3,060 บาท, เงินสดรับสุทธิ 82,945 บาท, OpEx 24,900 บาท, กำไรสุทธิเกณฑ์คงค้าง 93,600 บาท, แจ้งเตือนบิลค้าง >15 วัน 2 บิล (21,500 บาท)

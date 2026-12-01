@@ -1,6 +1,7 @@
 # Dependencies & build artifacts
 node_modules/
 dist/
+dist-offline/
 coverage/
 
 # Local environment secrets (never commit real Firebase keys)
