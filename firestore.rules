@@ -228,13 +228,20 @@ service cloud.firestore {
 
       match /ledger/{entryId} {
         allow read: if isOrgMember(orgId);
-        allow create, update: if canWriteOrgFinance(orgId) && isValidLedgerEntry(request.resource.data, entryId);
+        // อนุญาตให้ staff บันทึกรายการ INCOME อัตโนมัติตอนกด Submit ใบแจ้งหนี้ (ห้ามแก้/ลบหรือสร้างรายจ่าย)
+        allow create: if (canWriteOrgFinance(orgId)
+            || (canWriteOrgSales(orgId) && request.resource.data.type == 'INCOME'))
+          && isValidLedgerEntry(request.resource.data, entryId);
+        allow update: if canWriteOrgFinance(orgId) && isValidLedgerEntry(request.resource.data, entryId);
         allow delete: if canWriteOrgFinance(orgId);
       }
 
       match /stock_ledger/{moveId} {
         allow read: if isOrgMember(orgId);
-        allow create: if canWriteOrgSales(orgId) && isValidStockLedgerEntry(request.resource.data, moveId);
+        // อนุญาตให้ accountant คืนสต็อกขาเข้า (direction == 'IN') เมื่อออกใบลดหนี้ (CN) แบบ Atomic
+        allow create: if (canWriteOrgSales(orgId)
+            || (canWriteOrgFinance(orgId) && request.resource.data.direction == 'IN'))
+          && isValidStockLedgerEntry(request.resource.data, moveId);
         allow update: if false;
         allow delete: if isOrgOwner(orgId);
       }

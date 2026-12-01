@@ -49,6 +49,8 @@ describe('Multi-User RBAC & Firestore Organization Security Rules', () => {
     expect(rules).toContain('function canWriteOrgSales(orgId)');
     expect(rules).toContain('function canWriteOrgFinance(orgId)');
     expect(rules).toContain('allow update: if false;');
+    expect(rules).toContain("request.resource.data.type == 'INCOME'");
+    expect(rules).toContain("request.resource.data.direction == 'IN'");
     expect(rules).not.toMatch(/^\s*allow read, write: if true;/m);
   });
 });
