@@ -104,6 +104,9 @@ interface SoloNexContextValue {
   printTarget: BusinessDocument | null;
   triggerPrint: (doc: BusinessDocument) => void;
   clearPrintTarget: () => void;
+  printWhtEntry: LedgerEntry | null;
+  triggerPrintWht: (entry: LedgerEntry) => void;
+  clearPrintWhtTarget: () => void;
   refreshFromStorage: () => Promise<void>;
   // Auth & Firebase configuration
   signInEmail: (email: string, password: string) => Promise<boolean>;
@@ -212,6 +215,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
   );
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [printTarget, setPrintTarget] = useState<BusinessDocument | null>(null);
+  const [printWhtEntry, setPrintWhtEntry] = useState<LedgerEntry | null>(null);
 
   const notify = useCallback(
     (type: ToastMessage['type'], message: string) => {
@@ -479,6 +483,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const triggerPrint = useCallback((doc: BusinessDocument) => {
+    setPrintWhtEntry(null);
     setPrintTarget(doc);
     window.setTimeout(() => {
       window.print();
@@ -486,6 +491,16 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const clearPrintTarget = useCallback(() => setPrintTarget(null), []);
+
+  const triggerPrintWht = useCallback((entry: LedgerEntry) => {
+    setPrintTarget(null);
+    setPrintWhtEntry(entry);
+    window.setTimeout(() => {
+      window.print();
+    }, 120);
+  }, []);
+
+  const clearPrintWhtTarget = useCallback(() => setPrintWhtEntry(null), []);
 
   const saveFirebaseWebConfig = useCallback(
     (cfg: FirebaseWebConfig): boolean => {
@@ -1137,6 +1152,9 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     printTarget,
     triggerPrint,
     clearPrintTarget,
+    printWhtEntry,
+    triggerPrintWht,
+    clearPrintWhtTarget,
     refreshFromStorage,
     signInEmail,
     signUpEmail,

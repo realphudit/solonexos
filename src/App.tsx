@@ -5,6 +5,7 @@ import { Sidebar } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
 import { LegalDisclaimerFooter } from './components/layout/LegalDisclaimerFooter';
 import { PrintDocumentView } from './components/documents/PrintDocumentView';
+import { Print50TawiView } from './components/tax/Print50TawiView';
 import { DashboardPage } from './pages/DashboardPage';
 import { CustomersPage } from './pages/CustomersPage';
 import { ItemsPage } from './pages/ItemsPage';
@@ -25,16 +26,19 @@ const AppShell: React.FC = () => {
     dismissToast,
     printTarget,
     clearPrintTarget,
+    printWhtEntry,
+    clearPrintWhtTarget,
   } = useSoloNex();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     const handleAfterPrint = () => {
       clearPrintTarget();
+      clearPrintWhtTarget();
     };
     window.addEventListener('afterprint', handleAfterPrint);
     return () => window.removeEventListener('afterprint', handleAfterPrint);
-  }, [clearPrintTarget]);
+  }, [clearPrintTarget, clearPrintWhtTarget]);
 
   const renderPage = () => {
     switch (activePage) {
@@ -120,6 +124,10 @@ const AppShell: React.FC = () => {
         doc={printTarget}
         settings={dataset.settings}
         customers={dataset.customers}
+      />
+      <Print50TawiView
+        entry={printWhtEntry}
+        settings={dataset.settings}
       />
 
       {/* Toast Notification */}

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { Plus, Printer, Trash2, X } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
 import {
   getTodayYmd,
@@ -8,9 +8,14 @@ import {
 } from '../domain/calculations';
 import { generateNextId, stripUndefined } from '../domain/documentLifecycle';
 import { formatThaiDate, formatThb } from '../domain/formatters';
+import {
+  generateNextWhtCertNo,
+  WHT_OUTBOUND_INCOME_TYPES,
+} from '../domain/thaiTaxReports';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { StatusBadge } from '../components/common/StatusBadge';
-import type { LedgerEntry, LedgerType } from '../types/solonexos';
+import { Wht50TawiPreviewModal } from '../components/tax/Print50TawiView';
+import type { LedgerEntry, LedgerType, WhtFormType } from '../types/solonexos';
 
 const EXPENSE_CATEGORIES = [
   'ซอฟต์แวร์และ AI Tools',
@@ -25,12 +30,21 @@ const EXPENSE_CATEGORIES = [
 ];
 
 export const LedgerPage: React.FC = () => {
-  const { dataset, storageMode, addLedgerEntry, deleteLedgerEntry } =
-    useSoloNex();
+  const {
+    dataset,
+    storageMode,
+    addLedgerEntry,
+    deleteLedgerEntry,
+    saveSettings,
+    triggerPrintWht,
+  } = useSoloNex();
   const [filterType, setFilterType] = useState<'ALL' | LedgerType>('ALL');
   const [showAdd, setShowAdd] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<LedgerEntry | null>(null);
+  const [previewWhtEntry, setPreviewWhtEntry] = useState<LedgerEntry | null>(
+    null,
+  );
 
   const defaultDate =
     storageMode === 'demo' && dataset.settings.demoAsOfDate
@@ -47,6 +61,15 @@ export const LedgerPage: React.FC = () => {
   const [taxInvoiceNo, setTaxInvoiceNo] = useState('');
   const [vendorName, setVendorName] = useState('');
   const [vendorTaxId, setVendorTaxId] = useState('');
+  const [vendorAddress, setVendorAddress] = useState('');
+  const [hasOutboundWht, setHasOutboundWht] = useState(false);
+  const [whtFormType, setWhtFormType] = useState<WhtFormType>('PND3');
+  const [whtIncomeType, setWhtIncomeType] = useState<string>(
+    WHT_OUTBOUND_INCOME_TYPES[0].label,
+  );
+  const [whtRate, setWhtRate] = useState<number>(0.03);
+  const [whtAmount, setWhtAmount] = useState<number>(0);
+  const [whtCertNo, setWhtCertNo] = useState('');
 
   const recognizedDocIds = new Set(
     dataset.documents
@@ -79,6 +102,13 @@ export const LedgerPage: React.FC = () => {
   const totalWht = dataset.ledger
     .filter((e) => e.type === 'INCOME')
     .reduce((s, e) => s + (e.wht_amount || 0), 0);
+  const totalWhtPayable = dataset.ledger
+    .filter(
+      (e) =>
+        e.type === 'EXPENSE' &&
+        !isSyntheticSummaryExpense(e, recognizedDocIds),
+    )
+    .reduce((s, e) => s + (e.wht_amount || 0), 0);
   const totalExpense = dataset.ledger
     .filter(
       (e) =>
@@ -87,9 +117,45 @@ export const LedgerPage: React.FC = () => {
     )
     .reduce((s, e) => s + e.amount, 0);
 
+  const existingCertNos = dataset.ledger
+    .map((e) => e.wht_cert_no ?? '')
+    .filter(Boolean);
+
+  const resetAddForm = () => {
+    setDescription('');
+    setAmount(0);
+    setNote('');
+    setHasInputVat(false);
+    setInputVatAmount(0);
+    setTaxInvoiceNo('');
+    setVendorName('');
+    setVendorTaxId('');
+    setVendorAddress('');
+    setHasOutboundWht(false);
+    setWhtFormType('PND3');
+    setWhtIncomeType(WHT_OUTBOUND_INCOME_TYPES[0].label);
+    setWhtRate(0.03);
+    setWhtAmount(0);
+    setWhtCertNo('');
+  };
+
   const handleOpenAdd = () => {
     setEntryDate(defaultDate);
     setShowAdd(true);
+  };
+
+  const handleEnableOutboundWhtAndCheck = async () => {
+    const ok = await saveSettings({
+      ...dataset.settings,
+      enableOutboundWht: true,
+    });
+    if (ok) {
+      setHasOutboundWht(true);
+      setWhtAmount(round2(amount * whtRate));
+      if (!whtCertNo.trim()) {
+        setWhtCertNo(generateNextWhtCertNo(entryDate, existingCertNos));
+      }
+    }
   };
 
   const handleAddExpense = async (e: React.FormEvent) => {
@@ -102,16 +168,24 @@ export const LedgerPage: React.FC = () => {
         dataset.ledger.map((l) => l.entry_id),
       );
       const cleanAmount = Math.max(0.01, Number(amount) || 0);
+      const cleanWht =
+        hasOutboundWht && whtAmount > 0 ? round2(whtAmount) : 0;
+      const includeVendor = hasInputVat || cleanWht > 0;
+      const resolvedCertNo =
+        cleanWht > 0
+          ? whtCertNo.trim() ||
+            generateNextWhtCertNo(entryDate, existingCertNos)
+          : undefined;
       const entry: LedgerEntry = stripUndefined({
         entry_id: nextId,
         date: entryDate,
         type: 'EXPENSE',
         category,
-        doc_ref: taxInvoiceNo.trim() || nextId,
+        doc_ref: taxInvoiceNo.trim() || resolvedCertNo || nextId,
         customer_id: '',
         description: description.trim() || category,
         amount: cleanAmount,
-        wht_amount: 0,
+        wht_amount: cleanWht,
         status: 'Paid',
         note: note.trim() || 'บันทึกรายจ่ายดำเนินงาน',
         vat_amount:
@@ -119,22 +193,24 @@ export const LedgerPage: React.FC = () => {
         tax_invoice_no: hasInputVat
           ? taxInvoiceNo.trim() || undefined
           : undefined,
-        vendor_name: hasInputVat ? vendorName.trim() || undefined : undefined,
-        vendor_tax_id: hasInputVat
+        vendor_name: includeVendor ? vendorName.trim() || undefined : undefined,
+        vendor_tax_id: includeVendor
           ? vendorTaxId.trim() || undefined
           : undefined,
+        vendor_address:
+          cleanWht > 0 ? vendorAddress.trim() || undefined : undefined,
+        wht_rate: cleanWht > 0 ? whtRate : undefined,
+        wht_form_type: cleanWht > 0 ? whtFormType : undefined,
+        wht_income_type: cleanWht > 0 ? whtIncomeType : undefined,
+        wht_cert_no: resolvedCertNo,
       });
       const ok = await addLedgerEntry(entry);
       if (ok) {
-        setDescription('');
-        setAmount(0);
-        setNote('');
-        setHasInputVat(false);
-        setInputVatAmount(0);
-        setTaxInvoiceNo('');
-        setVendorName('');
-        setVendorTaxId('');
+        resetAddForm();
         setShowAdd(false);
+        if (cleanWht > 0) {
+          setPreviewWhtEntry(entry);
+        }
       }
     } finally {
       setSaving(false);
@@ -176,10 +252,18 @@ export const LedgerPage: React.FC = () => {
           </div>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
-          <div className="text-xs text-slate-500">ภาษีถูกหัก ณ ที่จ่ายสะสม (WHT)</div>
+          <div className="text-xs text-slate-500">ภาษีถูกหัก ณ ที่จ่ายสะสม (WHT ขารับ)</div>
           <div className="font-heading text-lg font-bold text-amber-700 mt-1">
             ฿{formatThb(totalWht)}
           </div>
+          {(totalWhtPayable > 0 || dataset.settings.enableOutboundWht) && (
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              หักนำส่งขาจ่าย 50 ทวิ (ภ.ง.ด.3/53):{' '}
+              <strong className="text-brand-navy">
+                ฿{formatThb(totalWhtPayable)}
+              </strong>
+            </div>
+          )}
         </div>
       </div>
 
@@ -218,7 +302,7 @@ export const LedgerPage: React.FC = () => {
               <th className="p-3 text-right">จำนวนเงิน</th>
               <th className="p-3 text-right">WHT</th>
               <th className="p-3 text-center">สถานะ</th>
-              <th className="p-3 text-right">ลบ</th>
+              <th className="p-3 text-right">จัดการ / 50 ทวิ</th>
             </tr>
           </thead>
           <tbody>
@@ -259,9 +343,16 @@ export const LedgerPage: React.FC = () => {
                     <div className="text-[11px] text-slate-400">{entry.note}</div>
                   )}
                   {(entry.vat_amount ?? 0) > 0 && (
-                    <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-semibold">
+                    <span className="inline-block mt-1 mr-1 px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-semibold">
                       VAT ซื้อ ฿{formatThb(entry.vat_amount ?? 0)}
                       {entry.tax_invoice_no ? ` · ${entry.tax_invoice_no}` : ''}
+                    </span>
+                  )}
+                  {entry.type === 'EXPENSE' && entry.wht_amount > 0 && (
+                    <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                      ออก 50 ทวิ ·{' '}
+                      {entry.wht_form_type === 'PND53' ? 'ภ.ง.ด.53' : 'ภ.ง.ด.3'}
+                      {entry.wht_cert_no ? ` · ${entry.wht_cert_no}` : ''}
                     </span>
                   )}
                 </td>
@@ -278,16 +369,28 @@ export const LedgerPage: React.FC = () => {
                 <td className="p-3 text-center">
                   <StatusBadge status={entry.status} />
                 </td>
-                <td className="p-3 text-right">
+                <td className="p-3 text-right whitespace-nowrap">
                   {entry.type === 'EXPENSE' && !entry.doc_ref.startsWith('CN-') ? (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(entry)}
-                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
-                      title="ลบรายจ่าย"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="inline-flex items-center justify-end gap-1">
+                      {entry.wht_amount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewWhtEntry(entry)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-semibold hover:bg-amber-100"
+                          title="ดู / พิมพ์ หนังสือรับรอง 50 ทวิ (A4)"
+                        >
+                          <Printer className="w-3 h-3" /> 50 ทวิ
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(entry)}
+                        className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
+                        title="ลบรายจ่าย"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   ) : (
                     <span className="text-[10px] text-slate-300">Auto</span>
                   )}
@@ -300,8 +403,8 @@ export const LedgerPage: React.FC = () => {
 
       {/* Add Expense Modal */}
       {showAdd && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-heading font-bold text-base text-brand-navy">
                 บันทึกรายจ่ายดำเนินงาน (OpEx)
@@ -344,6 +447,9 @@ export const LedgerPage: React.FC = () => {
                       setAmount(nextAmt);
                       if (hasInputVat) {
                         setInputVatAmount(round2(nextAmt * 0.07));
+                      }
+                      if (hasOutboundWht) {
+                        setWhtAmount(round2(nextAmt * whtRate));
                       }
                     }}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2"
@@ -466,6 +572,202 @@ export const LedgerPage: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {!dataset.settings.enableOutboundWht ? (
+                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-600">
+                    จ้าง Outsource และต้องการหัก ณ ที่จ่าย / ออกใบ 50 ทวิ (ภ.ง.ด.3/53)?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleEnableOutboundWhtAndCheck()}
+                    className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 font-semibold text-[11px] hover:bg-amber-200 shrink-0"
+                  >
+                    เปิดใช้งานออก 50 ทวิ
+                  </button>
+                </div>
+              ) : (
+                <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 space-y-2">
+                  <label className="inline-flex items-center gap-2 font-semibold text-amber-900">
+                    <input
+                      type="checkbox"
+                      checked={hasOutboundWht}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setHasOutboundWht(checked);
+                        if (checked) {
+                          setWhtAmount(round2(amount * whtRate));
+                          if (!whtCertNo.trim()) {
+                            setWhtCertNo(
+                              generateNextWhtCertNo(entryDate, existingCertNos),
+                            );
+                          }
+                        }
+                      }}
+                      className="rounded border-amber-300"
+                    />
+                    หักภาษี ณ ที่จ่าย &amp; ออกใบ 50 ทวิ (ขาจ่าย — จ้าง Outsource)
+                  </label>
+
+                  {hasOutboundWht && (
+                    <div className="space-y-2 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            ประเภทผู้รับจ้าง (แบบยื่น)
+                          </label>
+                          <select
+                            value={whtFormType}
+                            onChange={(e) =>
+                              setWhtFormType(e.target.value as WhtFormType)
+                            }
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
+                          >
+                            <option value="PND3">
+                              ภ.ง.ด.3 (บุคคลธรรมดา / ฟรีแลนซ์)
+                            </option>
+                            <option value="PND53">
+                              ภ.ง.ด.53 (นิติบุคคล / บจก. / หจก.)
+                            </option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            ประเภทเงินได้ (ม.40)
+                          </label>
+                          <select
+                            value={whtIncomeType}
+                            onChange={(e) => {
+                              const nextType = e.target.value;
+                              setWhtIncomeType(nextType);
+                              const matched = WHT_OUTBOUND_INCOME_TYPES.find(
+                                (item) => item.label === nextType,
+                              );
+                              if (matched) {
+                                setWhtRate(matched.defaultRate);
+                                setWhtAmount(round2(amount * matched.defaultRate));
+                              }
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                          >
+                            {WHT_OUTBOUND_INCOME_TYPES.map((item) => (
+                              <option key={item.label} value={item.label}>
+                                {item.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            อัตราหัก ณ ที่จ่าย
+                          </label>
+                          <select
+                            value={String(whtRate)}
+                            onChange={(e) => {
+                              const nextRate = Number(e.target.value) || 0;
+                              setWhtRate(nextRate);
+                              setWhtAmount(round2(amount * nextRate));
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
+                          >
+                            <option value="0.03">3% (ค่าจ้างทำของ / บริการ)</option>
+                            <option value="0.05">5% (ค่าเช่า / นักแสดง)</option>
+                            <option value="0.02">2% (ค่าโฆษณา)</option>
+                            <option value="0.01">1% (ค่าขนส่ง)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            ยอดภาษีที่หัก (บาท)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={whtAmount || ''}
+                            onChange={(e) =>
+                              setWhtAmount(
+                                Math.max(0, Number(e.target.value) || 0),
+                              )
+                            }
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-amber-900"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            ชื่อผู้รับจ้าง / Outsource
+                          </label>
+                          <input
+                            type="text"
+                            required={hasOutboundWht}
+                            placeholder="ชื่อ-สกุล หรือ ชื่อบริษัทผู้รับจ้าง"
+                            value={vendorName}
+                            onChange={(e) => setVendorName(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            เลขบัตร ปชช. / Tax ID 13 หลัก
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="13 หลัก"
+                            value={vendorTaxId}
+                            onChange={(e) => setVendorTaxId(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            ที่อยู่ผู้รับเงิน (แสดงบน 50 ทวิ)
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="ที่อยู่ตามบัตร ปชช. / ทะเบียนนิติบุคคล"
+                            value={vendorAddress}
+                            onChange={(e) => setVendorAddress(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            เลขที่ใบรับรอง 50 ทวิ
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="50TW-202701-001"
+                            value={whtCertNo}
+                            onChange={(e) => setWhtCertNo(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                          />
+                        </div>
+                      </div>
+                      <div className="p-2 rounded bg-white border border-amber-200 flex flex-wrap justify-between gap-2 text-[11px]">
+                        <span className="text-slate-600">
+                          ฐาน ฿{formatThb(amount)}
+                          {hasInputVat && inputVatAmount > 0
+                            ? ` + VAT ฿${formatThb(inputVatAmount)}`
+                            : ''}{' '}
+                          - WHT ฿{formatThb(whtAmount)}
+                        </span>
+                        <span className="font-bold text-emerald-800">
+                          ยอดโอนสุทธิให้ผู้รับจ้าง: ฿
+                          {formatThb(
+                            Math.max(
+                              0,
+                              amount +
+                                (hasInputVat ? inputVatAmount : 0) -
+                                whtAmount,
+                            ),
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -487,6 +789,14 @@ export const LedgerPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      <Wht50TawiPreviewModal
+        open={previewWhtEntry !== null}
+        entry={previewWhtEntry}
+        settings={dataset.settings}
+        onPrint={(entry) => triggerPrintWht(entry)}
+        onClose={() => setPreviewWhtEntry(null)}
+      />
 
       <ConfirmDialog
         open={confirmDelete !== null}

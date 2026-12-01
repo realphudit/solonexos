@@ -15,11 +15,14 @@ import {
   buildETaxSummaryJson,
   buildPp30Report,
   buildWht50TawiSummary,
+  buildWhtPayableSummary,
   calculateThaiPitProgressiveTax,
   estimateThaiPersonalIncomeTax,
   exportPp30InputVatCsv,
   exportPp30OutputVatCsv,
   exportWht50TawiCsv,
+  exportWhtPayableCsv,
+  generateNextWhtCertNo,
 } from '../src/domain/thaiTaxReports';
 import type { BusinessDocument, LedgerEntry } from '../src/types/solonexos';
 
@@ -246,5 +249,94 @@ describe('VAT 7% Document Math, PP.30, 50 Tawi & Thai PIT (PND 90/94)', () => {
     expect(pitB.flat.expenseDeduction).toBeCloseTo(86778, 2);
     expect(pitB.pnd94.applicable).toBe(true);
     expect(pitB.pnd94.h1HalfAllowance).toBe(30000);
+  });
+
+  it('tracks Outbound 50 Tawi WHT Payable (PND 3 / PND 53), exports CSV, and preserves WHT receivable', () => {
+    expect(
+      generateNextWhtCertNo('2027-01-25', ['50TW-202701-001', '50TW-202701-002']),
+    ).toBe('50TW-202701-003');
+
+    const caseA = createCaseASeed();
+    const freelancePnd3: LedgerEntry = {
+      entry_id: 'LED-EXP-WHT-01',
+      date: '2027-01-25',
+      type: 'EXPENSE',
+      category: 'ค่าจ้างฟรีแลนซ์เสริม',
+      doc_ref: '50TW-202701-001',
+      customer_id: '',
+      description: 'จ้างออกแบบ UI/UX โครงการลูกค้า',
+      amount: 10000,
+      wht_amount: 300,
+      wht_rate: 0.03,
+      wht_form_type: 'PND3',
+      wht_income_type: 'ค่าจ้างทำของ / ค่าบริการ (ม.40(7)/(8))',
+      wht_cert_no: '50TW-202701-001',
+      vendor_name: 'นายสมชาย ดีไซเนอร์',
+      vendor_tax_id: '1409900112233',
+      vendor_address: '99 ถ.มิตรภาพ จ.ขอนแก่น 40000',
+      status: 'Paid',
+      note: 'หัก 3% ออก 50 ทวิแล้ว',
+    };
+
+    const agencyPnd53: LedgerEntry = {
+      entry_id: 'LED-EXP-WHT-02',
+      date: '2027-01-28',
+      type: 'EXPENSE',
+      category: 'ค่าจ้างฟรีแลนซ์เสริม',
+      doc_ref: 'TIV-2027-088',
+      customer_id: '',
+      description: 'จ้างบริษัทพัฒนา API',
+      amount: 20000,
+      vat_amount: 1400,
+      wht_amount: 600,
+      wht_rate: 0.03,
+      wht_form_type: 'PND53',
+      wht_income_type: 'ค่าจ้างทำของ / ค่าบริการ (ม.40(7)/(8))',
+      wht_cert_no: '50TW-202701-002',
+      vendor_name: 'บริษัท เทคสตูดิโอ จำกัด',
+      vendor_tax_id: '0105561234567',
+      vendor_address: '101 อาคารดิจิทัล กรุงเทพฯ',
+      tax_invoice_no: 'TIV-2027-088',
+      status: 'Paid',
+      note: 'VAT 7% + หัก 3% ภ.ง.ด.53',
+    };
+
+    const withOutboundWht = {
+      ...caseA,
+      ledger: [...caseA.ledger, freelancePnd3, agencyPnd53],
+    };
+
+    const payable = buildWhtPayableSummary(withOutboundWht, '2027-01');
+    expect(payable.pnd3Count).toBe(1);
+    expect(payable.pnd3TaxBase).toBe(10000);
+    expect(payable.pnd3WhtTotal).toBe(300);
+    expect(payable.pnd53Count).toBe(1);
+    expect(payable.pnd53TaxBase).toBe(20000);
+    expect(payable.pnd53WhtTotal).toBe(600);
+    expect(payable.totalTaxBase).toBe(30000);
+    expect(payable.totalWhtPayable).toBe(900);
+    expect(payable.totalNetPaid).toBe(30500);
+
+    const csvAll = exportWhtPayableCsv(payable, 'ALL');
+    const csvPnd3 = exportWhtPayableCsv(payable, 'PND3');
+    const csvPnd53 = exportWhtPayableCsv(payable, 'PND53');
+    expect(csvAll.startsWith(UTF8_BOM)).toBe(true);
+    expect(csvPnd3.includes('50TW-202701-001')).toBe(true);
+    expect(csvPnd3.includes('50TW-202701-002')).toBe(false);
+    expect(csvPnd53.includes('50TW-202701-002')).toBe(true);
+    expect(csvPnd53.includes('50TW-202701-001')).toBe(false);
+
+    // Ensure Case A WHT receivable & PIT WHT credit stay strictly unchanged (3,060 THB)
+    const metrics = calculateDashboardMetrics(
+      withOutboundWht.documents,
+      withOutboundWht.ledger,
+      'service',
+      '2027-01-31',
+    );
+    expect(metrics.whtTotalRecognized).toBe(3060);
+    const pit = estimateThaiPersonalIncomeTax(withOutboundWht, '2027', {
+      incomeSection: '40(2)',
+    });
+    expect(pit.whtCreditTotal).toBe(3060);
   });
 });

@@ -5,6 +5,7 @@ import {
   Clock,
   Download,
   FileCode2,
+  Printer,
   Receipt,
   ShieldAlert,
 } from 'lucide-react';
@@ -15,12 +16,15 @@ import {
   buildETaxSummaryJson,
   buildPp30Report,
   buildWht50TawiSummary,
+  buildWhtPayableSummary,
   estimateThaiPersonalIncomeTax,
   exportPp30InputVatCsv,
   exportPp30OutputVatCsv,
   exportWht50TawiCsv,
+  exportWhtPayableCsv,
 } from '../domain/thaiTaxReports';
-import type { ThaiIncomeSection } from '../types/solonexos';
+import { Wht50TawiPreviewModal } from '../components/tax/Print50TawiView';
+import type { LedgerEntry, ThaiIncomeSection } from '../types/solonexos';
 
 type TaxTab = 'pp30' | 'wht50' | 'pit';
 
@@ -43,6 +47,9 @@ export const TaxCenterPage: React.FC = () => {
     storageMode,
     can,
     updateWhtCertStatus,
+    saveSettings,
+    triggerPrintWht,
+    setActivePage,
     mutating,
   } = useSoloNex();
 
@@ -69,6 +76,15 @@ export const TaxCenterPage: React.FC = () => {
     () => availablePeriods.years[0] || defaultYmd.slice(0, 4),
   );
   const [certDrafts, setCertDrafts] = useState<Record<string, string>>({});
+  const [whtSubTab, setWhtSubTab] = useState<'receivable' | 'payable'>(
+    'receivable',
+  );
+  const [whtPayablePeriodMode, setWhtPayablePeriodMode] = useState<
+    'month' | 'year'
+  >('month');
+  const [previewWhtEntry, setPreviewWhtEntry] = useState<LedgerEntry | null>(
+    null,
+  );
   const [incomeSection, setIncomeSection] = useState<ThaiIncomeSection>(() =>
     dataset.settings.businessMode === 'retail' ? '40(8)' : '40(2)',
   );
@@ -92,6 +108,19 @@ export const TaxCenterPage: React.FC = () => {
 
   const whtSummary = useMemo(
     () => buildWht50TawiSummary(dataset, effectiveYear),
+    [dataset, effectiveYear],
+  );
+
+  const whtPayablePeriod =
+    whtPayablePeriodMode === 'month' ? effectiveMonth : effectiveYear;
+
+  const whtPayableSummary = useMemo(
+    () => buildWhtPayableSummary(dataset, whtPayablePeriod),
+    [dataset, whtPayablePeriod],
+  );
+
+  const whtPayableYearCount = useMemo(
+    () => buildWhtPayableSummary(dataset, effectiveYear).rows.length,
     [dataset, effectiveYear],
   );
 
@@ -134,7 +163,7 @@ export const TaxCenterPage: React.FC = () => {
           },
           {
             id: 'wht50' as const,
-            label: `50 ทวิ Tracker (${whtSummary.pendingCount} รอเอกสาร)`,
+            label: `50 ทวิ & ภ.ง.ด.3/53 (${whtSummary.pendingCount} รอรับ · ${whtPayableYearCount} ออกแล้ว)`,
             icon: FileCode2,
           },
           {
@@ -372,169 +401,477 @@ export const TaxCenterPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: 50 ทวิ WHT Tracker */}
+      {/* TAB 2: 50 ทวิ WHT Tracker (Receivable & Outbound Payable) */}
       {activeTab === 'wht50' && (
         <div className="space-y-4">
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-slate-700">ปีภาษี (ค.ศ.):</span>
-              <select
-                value={effectiveYear}
-                onChange={(e) => setSelectedYear(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold bg-white"
-              >
-                {yearOptions.map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
-              </select>
-            </div>
+          {/* Sub-tab Switcher: ขาถูกหัก (รับใบ 50 ทวิ) vs ขาจ่าย (ออกใบ 50 ทวิ & ภ.ง.ด.3/53) */}
+          <div className="bg-white rounded-xl border border-slate-200 p-2 shadow-sm flex flex-wrap gap-2 text-xs">
             <button
               type="button"
-              disabled={!canExportTax}
-              onClick={() =>
-                triggerDownload(
-                  `wht_50tawi_${effectiveYear}.csv`,
-                  exportWht50TawiCsv(whtSummary),
-                  'text/csv;charset=utf-8;',
-                )
-              }
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand-navy text-white font-semibold hover:bg-brand-navy-dark disabled:opacity-50"
+              onClick={() => setWhtSubTab('receivable')}
+              className={`px-3.5 py-2 rounded-lg font-semibold transition ${
+                whtSubTab === 'receivable'
+                  ? 'bg-brand-navy text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
             >
-              <Download className="w-3.5 h-3.5" /> Export ทะเบียน 50 ทวิ CSV
+              ขาถูกหัก (ลูกค้าหักเรา — รับใบ 50 ทวิ)
+            </button>
+            <button
+              type="button"
+              onClick={() => setWhtSubTab('payable')}
+              className={`px-3.5 py-2 rounded-lg font-semibold transition ${
+                whtSubTab === 'payable'
+                  ? 'bg-amber-700 text-white'
+                  : 'text-slate-600 hover:bg-amber-50'
+              }`}
+            >
+              ขาจ่าย (เราหัก Outsource — ออกใบ 50 ทวิ &amp; ภ.ง.ด.3/53 · {whtPayableYearCount})
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-              <div className="text-xs text-slate-500">ยอด WHT ถูกหักรวมทั้งปี</div>
-              <div className="font-heading text-xl font-bold text-brand-navy mt-1">
-                ฿{formatThb(whtSummary.totalWhtAmount)}
+          {whtSubTab === 'receivable' ? (
+            <>
+              <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-slate-700">ปีภาษี (ค.ศ.):</span>
+                  <select
+                    value={effectiveYear}
+                    onChange={(e) => setSelectedYear(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold bg-white"
+                  >
+                    {yearOptions.map((y) => (
+                      <option key={y} value={y}>
+                        {y}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={!canExportTax}
+                  onClick={() =>
+                    triggerDownload(
+                      `wht_50tawi_${effectiveYear}.csv`,
+                      exportWht50TawiCsv(whtSummary),
+                      'text/csv;charset=utf-8;',
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand-navy text-white font-semibold hover:bg-brand-navy-dark disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" /> Export ทะเบียน 50 ทวิ CSV
+                </button>
               </div>
-              <div className="text-[11px] text-slate-500 mt-1">
-                ฐานรายได้ถูกหัก ณ ที่จ่าย: ฿{formatThb(whtSummary.totalTaxBase)}
-              </div>
-            </div>
-            <div className="bg-emerald-50 rounded-xl border border-emerald-200 p-4 shadow-sm">
-              <div className="text-xs text-emerald-800 font-semibold">
-                ได้รับใบ 50 ทวิแล้ว ({whtSummary.collectedCount} บิล)
-              </div>
-              <div className="font-heading text-xl font-bold text-emerald-900 mt-1">
-                ฿{formatThb(whtSummary.collectedWhtAmount)}
-              </div>
-            </div>
-            <div className="bg-amber-50 rounded-xl border border-amber-200 p-4 shadow-sm">
-              <div className="text-xs text-amber-800 font-semibold">
-                รอติดตามใบ 50 ทวิ ({whtSummary.pendingCount} บิล)
-              </div>
-              <div className="font-heading text-xl font-bold text-amber-900 mt-1">
-                ฿{formatThb(whtSummary.pendingWhtAmount)}
-              </div>
-            </div>
-          </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <th className="p-3 text-left">วันที่ / เอกสาร</th>
-                  <th className="p-3 text-left">ผู้หัก (ลูกค้า B2B)</th>
-                  <th className="p-3 text-right">ฐานก่อน VAT</th>
-                  <th className="p-3 text-right">ภาษี 50 ทวิ</th>
-                  <th className="p-3 text-left">เลขที่ใบ 50 ทวิ (ถ้ามี)</th>
-                  <th className="p-3 text-center">สถานะเอกสาร</th>
-                </tr>
-              </thead>
-              <tbody>
-                {whtSummary.rows.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="p-6 text-center text-slate-400">
-                      ไม่มีรายการถูกหักภาษี ณ ที่จ่ายในปี {effectiveYear}
-                    </td>
-                  </tr>
-                ) : (
-                  whtSummary.rows.map((r) => (
-                    <tr key={r.doc_id} className="border-b border-slate-100">
-                      <td className="p-3 whitespace-nowrap">
-                        <div className="font-mono font-bold text-slate-800">
-                          {r.doc_id}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {formatThaiDate(r.date)}
-                        </div>
-                      </td>
-                      <td className="p-3">
-                        <div className="font-semibold text-slate-800">
-                          {r.customer_name}
-                        </div>
-                        <div className="text-[11px] font-mono text-slate-400">
-                          Tax ID: {r.customer_tax_id || '-'}
-                        </div>
-                      </td>
-                      <td className="p-3 text-right">฿{formatThb(r.tax_base)}</td>
-                      <td className="p-3 text-right font-bold text-amber-800">
-                        ฿{formatThb(r.wht_amount)}{' '}
-                        <span className="text-[10px] font-normal text-slate-500">
-                          ({Number((r.wht_rate * 100).toFixed(2))}%)
-                        </span>
-                      </td>
-                      <td className="p-3">
-                        {r.doc_type === 'INV' ? (
-                          <input
-                            type="text"
-                            placeholder="เช่น WHT-69-001"
-                            value={certDrafts[r.doc_id] ?? r.wht_cert_no}
-                            onChange={(e) =>
-                              setCertDrafts((prev) => ({
-                                ...prev,
-                                [r.doc_id]: e.target.value,
-                              }))
-                            }
-                            className="w-36 rounded border border-slate-300 px-2 py-1 font-mono text-[11px]"
-                          />
-                        ) : (
-                          <span className="text-[11px] text-slate-400">CN ลดยอด</span>
-                        )}
-                      </td>
-                      <td className="p-3 text-center whitespace-nowrap">
-                        {r.doc_type === 'INV' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                  <div className="text-xs text-slate-500">ยอด WHT ถูกหักรวมทั้งปี</div>
+                  <div className="font-heading text-xl font-bold text-brand-navy mt-1">
+                    ฿{formatThb(whtSummary.totalWhtAmount)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    ฐานรายได้ถูกหัก ณ ที่จ่าย: ฿{formatThb(whtSummary.totalTaxBase)}
+                  </div>
+                </div>
+                <div className="bg-emerald-50 rounded-xl border border-emerald-200 p-4 shadow-sm">
+                  <div className="text-xs text-emerald-800 font-semibold">
+                    ได้รับใบ 50 ทวิแล้ว ({whtSummary.collectedCount} บิล)
+                  </div>
+                  <div className="font-heading text-xl font-bold text-emerald-900 mt-1">
+                    ฿{formatThb(whtSummary.collectedWhtAmount)}
+                  </div>
+                </div>
+                <div className="bg-amber-50 rounded-xl border border-amber-200 p-4 shadow-sm">
+                  <div className="text-xs text-amber-800 font-semibold">
+                    รอติดตามใบ 50 ทวิ ({whtSummary.pendingCount} บิล)
+                  </div>
+                  <div className="font-heading text-xl font-bold text-amber-900 mt-1">
+                    ฿{formatThb(whtSummary.pendingWhtAmount)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <th className="p-3 text-left">วันที่ / เอกสาร</th>
+                      <th className="p-3 text-left">ผู้หัก (ลูกค้า B2B)</th>
+                      <th className="p-3 text-right">ฐานก่อน VAT</th>
+                      <th className="p-3 text-right">ภาษี 50 ทวิ</th>
+                      <th className="p-3 text-left">เลขที่ใบ 50 ทวิ (ถ้ามี)</th>
+                      <th className="p-3 text-center">สถานะเอกสาร</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {whtSummary.rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="p-6 text-center text-slate-400">
+                          ไม่มีรายการถูกหักภาษี ณ ที่จ่ายในปี {effectiveYear}
+                        </td>
+                      </tr>
+                    ) : (
+                      whtSummary.rows.map((r) => (
+                        <tr key={r.doc_id} className="border-b border-slate-100">
+                          <td className="p-3 whitespace-nowrap">
+                            <div className="font-mono font-bold text-slate-800">
+                              {r.doc_id}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {formatThaiDate(r.date)}
+                            </div>
+                          </td>
+                          <td className="p-3">
+                            <div className="font-semibold text-slate-800">
+                              {r.customer_name}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              Tax ID: {r.customer_tax_id || '-'}
+                            </div>
+                          </td>
+                          <td className="p-3 text-right">฿{formatThb(r.tax_base)}</td>
+                          <td className="p-3 text-right font-bold text-amber-800">
+                            ฿{formatThb(r.wht_amount)}{' '}
+                            <span className="text-[10px] font-normal text-slate-500">
+                              ({Number((r.wht_rate * 100).toFixed(2))}%)
+                            </span>
+                          </td>
+                          <td className="p-3">
+                            {r.doc_type === 'INV' ? (
+                              <input
+                                type="text"
+                                placeholder="เช่น WHT-69-001"
+                                value={certDrafts[r.doc_id] ?? r.wht_cert_no}
+                                onChange={(e) =>
+                                  setCertDrafts((prev) => ({
+                                    ...prev,
+                                    [r.doc_id]: e.target.value,
+                                  }))
+                                }
+                                className="w-36 rounded border border-slate-300 px-2 py-1 font-mono text-[11px]"
+                              />
+                            ) : (
+                              <span className="text-[11px] text-slate-400">CN ลดยอด</span>
+                            )}
+                          </td>
+                          <td className="p-3 text-center whitespace-nowrap">
+                            {r.doc_type === 'INV' ? (
+                              <button
+                                type="button"
+                                disabled={mutating || !canUpdateWhtCert}
+                                onClick={() =>
+                                  void updateWhtCertStatus(
+                                    r.doc_id,
+                                    !r.wht_cert_received,
+                                    certDrafts[r.doc_id] ?? r.wht_cert_no,
+                                  )
+                                }
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-semibold text-[11px] transition disabled:opacity-50 ${
+                                  r.wht_cert_received
+                                    ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                                    : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                                }`}
+                              >
+                                {r.wht_cert_received ? (
+                                  <>
+                                    <CheckCircle2 className="w-3.5 h-3.5" /> ได้รับแล้ว
+                                  </>
+                                ) : (
+                                  <>
+                                    <Clock className="w-3.5 h-3.5" /> รอเอกสาร (คลิกยืนยัน)
+                                  </>
+                                )}
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">-</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-4">
+              {!dataset.settings.enableOutboundWht && (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-start gap-2 text-amber-900">
+                    <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>โหมดออกใบ 50 ทวิ ขาจ่ายยังไม่ได้เปิดใช้งาน:</strong> หากกิจการมีการจ้าง Outsource (ฟรีแลนซ์ / บริษัท) และเข้าระบบภาษีหัก ณ ที่จ่าย สามารถเปิดใช้งานเพื่อออกใบ 50 ทวิ A4 และสรุปนำส่ง ภ.ง.ด.3 / ภ.ง.ด.53 ได้ทันที
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={mutating}
+                    onClick={() =>
+                      void saveSettings({
+                        ...dataset.settings,
+                        enableOutboundWht: true,
+                      })
+                    }
+                    className="px-3.5 py-1.5 rounded-lg bg-amber-700 text-white font-semibold hover:bg-amber-800 disabled:opacity-50 shrink-0"
+                  >
+                    เปิดใช้งานโหมดออก 50 ทวิ ขาจ่าย
+                  </button>
+                </div>
+              )}
+
+              <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setWhtPayablePeriodMode('month')}
+                      className={`px-3 py-1.5 font-semibold ${
+                        whtPayablePeriodMode === 'month'
+                          ? 'bg-brand-navy text-white'
+                          : 'bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      รายเดือน (ยื่น ภ.ง.ด.3/53)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWhtPayablePeriodMode('year')}
+                      className={`px-3 py-1.5 font-semibold ${
+                        whtPayablePeriodMode === 'year'
+                          ? 'bg-brand-navy text-white'
+                          : 'bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      ทั้งปี
+                    </button>
+                  </div>
+                  {whtPayablePeriodMode === 'month' ? (
+                    <select
+                      value={effectiveMonth}
+                      onChange={(e) => setSelectedMonth(e.target.value)}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold bg-white"
+                    >
+                      {monthOptions.map((ym) => (
+                        <option key={ym} value={ym}>
+                          {ym}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <select
+                      value={effectiveYear}
+                      onChange={(e) => setSelectedYear(e.target.value)}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold bg-white"
+                    >
+                      {yearOptions.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={!canExportTax}
+                    onClick={() =>
+                      triggerDownload(
+                        `pnd3_wht_payable_${whtPayablePeriod}.csv`,
+                        exportWhtPayableCsv(whtPayableSummary, 'PND3'),
+                        'text/csv;charset=utf-8;',
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export ภ.ง.ด.3 CSV
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canExportTax}
+                    onClick={() =>
+                      triggerDownload(
+                        `pnd53_wht_payable_${whtPayablePeriod}.csv`,
+                        exportWhtPayableCsv(whtPayableSummary, 'PND53'),
+                        'text/csv;charset=utf-8;',
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export ภ.ง.ด.53 CSV
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canExportTax}
+                    onClick={() =>
+                      triggerDownload(
+                        `wht_payable_all_${whtPayablePeriod}.csv`,
+                        exportWhtPayableCsv(whtPayableSummary, 'ALL'),
+                        'text/csv;charset=utf-8;',
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-navy text-white font-semibold hover:bg-brand-navy-dark disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export รวม CSV
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                  <div className="text-xs text-slate-500">
+                    ภ.ง.ด.3 (บุคคลธรรมดา / ฟรีแลนซ์)
+                  </div>
+                  <div className="font-heading text-xl font-bold text-brand-navy mt-1">
+                    ฿{formatThb(whtPayableSummary.pnd3WhtTotal)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    {whtPayableSummary.pnd3Count} รายการ · ฐานจ่าย ฿
+                    {formatThb(whtPayableSummary.pnd3TaxBase)}
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                  <div className="text-xs text-slate-500">
+                    ภ.ง.ด.53 (นิติบุคคล / บจก. / หจก.)
+                  </div>
+                  <div className="font-heading text-xl font-bold text-sky-800 mt-1">
+                    ฿{formatThb(whtPayableSummary.pnd53WhtTotal)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    {whtPayableSummary.pnd53Count} รายการ · ฐานจ่าย ฿
+                    {formatThb(whtPayableSummary.pnd53TaxBase)}
+                  </div>
+                </div>
+                <div className="bg-amber-50 rounded-xl border border-amber-200 p-4 shadow-sm">
+                  <div className="text-xs font-semibold text-amber-900">
+                    รวมภาษีหัก ณ ที่จ่ายต้องนำส่ง ({whtPayablePeriod})
+                  </div>
+                  <div className="font-heading text-xl font-bold text-amber-900 mt-1">
+                    ฿{formatThb(whtPayableSummary.totalWhtPayable)}
+                  </div>
+                  <div className="text-[11px] text-amber-800 mt-1">
+                    ยอดโอนสุทธิให้ผู้รับจ้างรวม: ฿
+                    {formatThb(whtPayableSummary.totalNetPaid)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <th className="p-3 text-left">วันที่ / เลขที่ 50 ทวิ</th>
+                      <th className="p-3 text-center">แบบยื่น</th>
+                      <th className="p-3 text-left">ผู้รับเงิน (Outsource)</th>
+                      <th className="p-3 text-left">ประเภทเงินได้ / รายการ</th>
+                      <th className="p-3 text-right">จำนวนเงินที่จ่าย</th>
+                      <th className="p-3 text-right">ภาษีที่หัก</th>
+                      <th className="p-3 text-right">โอนสุทธิ</th>
+                      <th className="p-3 text-center">พิมพ์ 50 ทวิ</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {whtPayableSummary.rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="p-6 text-center text-slate-400 space-y-2">
+                          <div>
+                            ยังไม่มีรายการหัก ณ ที่จ่ายขาจ่ายในช่วง {whtPayablePeriod}
+                          </div>
                           <button
                             type="button"
-                            disabled={mutating || !canUpdateWhtCert}
-                            onClick={() =>
-                              void updateWhtCertStatus(
-                                r.doc_id,
-                                !r.wht_cert_received,
-                                certDrafts[r.doc_id] ?? r.wht_cert_no,
-                              )
-                            }
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-semibold text-[11px] transition disabled:opacity-50 ${
-                              r.wht_cert_received
-                                ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                                : 'bg-amber-100 text-amber-900 hover:bg-amber-200'
-                            }`}
+                            onClick={() => setActivePage('ledger')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-navy text-white text-xs font-semibold hover:bg-brand-navy-dark"
                           >
-                            {r.wht_cert_received ? (
-                              <>
-                                <CheckCircle2 className="w-3.5 h-3.5" /> ได้รับแล้ว
-                              </>
-                            ) : (
-                              <>
-                                <Clock className="w-3.5 h-3.5" /> รอเอกสาร (คลิกยืนยัน)
-                              </>
-                            )}
+                            ไปหน้าสมุดบัญชีเพื่อบันทึกรายจ่าย Outsource
                           </button>
-                        ) : (
-                          <span className="text-[11px] text-slate-400">-</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                        </td>
+                      </tr>
+                    ) : (
+                      whtPayableSummary.rows.map((r) => {
+                        const matchedEntry = dataset.ledger.find(
+                          (e) => e.entry_id === r.entry_id,
+                        );
+                        return (
+                          <tr
+                            key={r.entry_id}
+                            className="border-b border-slate-100 hover:bg-slate-50/70"
+                          >
+                            <td className="p-3 whitespace-nowrap">
+                              <div className="font-mono font-bold text-slate-800">
+                                {r.wht_cert_no}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {formatThaiDate(r.date)}
+                              </div>
+                            </td>
+                            <td className="p-3 text-center whitespace-nowrap">
+                              <span
+                                className={`px-2 py-0.5 rounded-full font-bold text-[11px] ${
+                                  r.wht_form_type === 'PND53'
+                                    ? 'bg-sky-100 text-sky-800'
+                                    : 'bg-amber-100 text-amber-900'
+                                }`}
+                              >
+                                {r.wht_form_type === 'PND53'
+                                  ? 'ภ.ง.ด.53'
+                                  : 'ภ.ง.ด.3'}
+                              </span>
+                            </td>
+                            <td className="p-3">
+                              <div className="font-semibold text-slate-800">
+                                {r.vendor_name}
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-400">
+                                Tax ID: {r.vendor_tax_id || '-'}
+                              </div>
+                            </td>
+                            <td className="p-3 max-w-xs">
+                              <div className="font-medium text-slate-800">
+                                {r.description}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {r.wht_income_type}
+                              </div>
+                            </td>
+                            <td className="p-3 text-right whitespace-nowrap">
+                              ฿{formatThb(r.gross_amount)}
+                            </td>
+                            <td className="p-3 text-right font-bold text-amber-800 whitespace-nowrap">
+                              ฿{formatThb(r.wht_amount)}{' '}
+                              <span className="text-[10px] font-normal text-slate-500">
+                                ({Number((r.wht_rate * 100).toFixed(2))}%)
+                              </span>
+                            </td>
+                            <td className="p-3 text-right font-semibold text-emerald-800 whitespace-nowrap">
+                              ฿{formatThb(r.net_paid)}
+                            </td>
+                            <td className="p-3 text-center whitespace-nowrap">
+                              <button
+                                type="button"
+                                disabled={!matchedEntry}
+                                onClick={() => {
+                                  if (matchedEntry) {
+                                    setPreviewWhtEntry(matchedEntry);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 font-semibold text-[11px] hover:bg-amber-200 disabled:opacity-50"
+                              >
+                                <Printer className="w-3.5 h-3.5" /> ดู / พิมพ์ 50 ทวิ
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                <strong>[HUMAN-VERIFY]</strong> ยื่นแบบ ภ.ง.ด.3 / ภ.ง.ด.53 ภายในวันที่ 7 ของเดือนถัดไป (หรือวันที่ 15 หากยื่นผ่านระบบ e-Filing ของกรมสรรพากร) พร้อมตรวจสอบเลขประจำตัวผู้เสียภาษีและอัตราหัก ณ ที่จ่ายกับนักบัญชีทุกครั้งก่อนยื่นจริง
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -716,6 +1053,14 @@ export const TaxCenterPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      <Wht50TawiPreviewModal
+        open={previewWhtEntry !== null}
+        entry={previewWhtEntry}
+        settings={dataset.settings}
+        onPrint={(entry) => triggerPrintWht(entry)}
+        onClose={() => setPreviewWhtEntry(null)}
+      />
     </div>
   );
 };

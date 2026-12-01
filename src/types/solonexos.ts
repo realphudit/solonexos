@@ -10,6 +10,7 @@ export type LedgerStatus = 'Paid' | 'Submitted';
 export type StockDirection = 'IN' | 'OUT';
 export type WorkspaceRole = 'owner' | 'accountant' | 'staff' | 'viewer';
 export type ThaiIncomeSection = '40(2)' | '40(6)' | '40(8)';
+export type WhtFormType = 'PND3' | 'PND53';
 
 export interface WorkspaceMember {
   id: string;
@@ -48,6 +49,8 @@ export interface ShopSettings {
   updatedAt: string;
   /** Branch code for VAT Tax Invoice headers (default '00000' Head Office). */
   branchCode?: string;
+  /** Opt-in Outbound Withholding Tax (50 ทวิ ขาจ่าย / ภ.ง.ด.3 & 53) for hiring outsource contractors. */
+  enableOutboundWht?: boolean;
   /** Team roster & roles for Multi-User RBAC (used cleanly in Demo & Live Org mode). */
   teamMembers?: WorkspaceMember[];
   /** Optional shared organization workspace ID (`orgs/{orgId}` in Live Firestore). */
@@ -153,7 +156,12 @@ export interface LedgerEntry {
   vat_amount?: number;
   vendor_name?: string;
   vendor_tax_id?: string;
+  vendor_address?: string;
   tax_invoice_no?: string;
+  wht_rate?: number;
+  wht_form_type?: WhtFormType;
+  wht_income_type?: string;
+  wht_cert_no?: string;
 }
 
 export interface StockLedgerEntry {

@@ -1,6 +1,7 @@
 import type {
   SoloNexDataset,
   ThaiIncomeSection,
+  WhtFormType,
 } from '../types/solonexos';
 import {
   getDocumentCogs,
@@ -415,6 +416,202 @@ export function exportWht50TawiCsv(summary: Wht50TawiSummary): string {
       r.status,
       r.wht_cert_received ? 'YES' : 'NO',
       r.wht_cert_no,
+    ]),
+  );
+}
+
+// --- Outbound 50 ทวิ ขาจ่าย (WHT Payable & ภ.ง.ด.3 / ภ.ง.ด.53 Summary) ---
+
+export const WHT_OUTBOUND_INCOME_TYPES: ReadonlyArray<{
+  label: string;
+  defaultRate: number;
+}> = [
+  { label: 'ค่าจ้างทำของ / ค่าบริการ (ม.40(7)/(8))', defaultRate: 0.03 },
+  { label: 'ค่านายหน้า / รับทำงานให้ (ม.40(2))', defaultRate: 0.03 },
+  { label: 'ค่าวิชาชีพอิสระ (ม.40(6))', defaultRate: 0.03 },
+  { label: 'ค่าเช่าทรัพย์สิน / สถานที่ (ม.40(5))', defaultRate: 0.05 },
+  { label: 'ค่าโฆษณา', defaultRate: 0.02 },
+  { label: 'ค่าขนส่ง', defaultRate: 0.01 },
+];
+
+export function generateNextWhtCertNo(
+  dateYmd: string,
+  existingCertNos: string[],
+): string {
+  const cleanDate = dateYmd && dateYmd.length >= 7 ? dateYmd : '2027-01-01';
+  const ym = cleanDate.slice(0, 7).replace('-', '');
+  const prefix = `50TW-${ym}-`;
+  let maxNum = 0;
+  for (const certNo of existingCertNos) {
+    if (!certNo || !certNo.startsWith(prefix)) continue;
+    const suffix = certNo.slice(prefix.length);
+    const parsed = Number.parseInt(suffix, 10);
+    if (Number.isFinite(parsed) && parsed > maxNum) {
+      maxNum = parsed;
+    }
+  }
+  return `${prefix}${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+export interface WhtPayableRow {
+  entry_id: string;
+  date: string;
+  wht_cert_no: string;
+  wht_form_type: WhtFormType;
+  vendor_name: string;
+  vendor_tax_id: string;
+  vendor_address: string;
+  wht_income_type: string;
+  description: string;
+  gross_amount: number;
+  vat_amount: number;
+  wht_rate: number;
+  wht_amount: number;
+  net_paid: number;
+}
+
+export interface WhtPayableSummary {
+  period: string;
+  rows: WhtPayableRow[];
+  pnd3Rows: WhtPayableRow[];
+  pnd53Rows: WhtPayableRow[];
+  pnd3Count: number;
+  pnd3TaxBase: number;
+  pnd3WhtTotal: number;
+  pnd53Count: number;
+  pnd53TaxBase: number;
+  pnd53WhtTotal: number;
+  totalTaxBase: number;
+  totalWhtPayable: number;
+  totalNetPaid: number;
+}
+
+export function buildWhtPayableSummary(
+  dataset: SoloNexDataset,
+  yearOrMonth: string,
+): WhtPayableSummary {
+  const recognizedDocIds = new Set(
+    dataset.documents
+      .filter(
+        (d) =>
+          d.doc_type === 'INV' &&
+          (d.status === 'Submitted' ||
+            d.status === 'Partial' ||
+            d.status === 'Paid'),
+      )
+      .map((d) => d.doc_id),
+  );
+
+  const targetEntries = dataset.ledger
+    .filter(
+      (e) =>
+        e.type === 'EXPENSE' &&
+        !isSyntheticSummaryExpense(e, recognizedDocIds) &&
+        (e.wht_amount ?? 0) > 0 &&
+        e.date.startsWith(yearOrMonth),
+    )
+    .sort((a, b) => a.date.localeCompare(b.date) || a.entry_id.localeCompare(b.entry_id));
+
+  const rows: WhtPayableRow[] = targetEntries.map((e) => {
+    const gross = round2(e.amount);
+    const vat = round2(e.vat_amount ?? 0);
+    const wht = round2(e.wht_amount);
+    const inferredRate =
+      e.wht_rate !== undefined
+        ? e.wht_rate
+        : gross > 0
+          ? Number((wht / gross).toFixed(4))
+          : 0;
+    const formType: WhtFormType =
+      e.wht_form_type === 'PND53' ? 'PND53' : 'PND3';
+    return {
+      entry_id: e.entry_id,
+      date: e.date,
+      wht_cert_no: e.wht_cert_no || e.entry_id,
+      wht_form_type: formType,
+      vendor_name: e.vendor_name || e.description || '-',
+      vendor_tax_id: e.vendor_tax_id || '',
+      vendor_address: e.vendor_address || '',
+      wht_income_type: e.wht_income_type || WHT_OUTBOUND_INCOME_TYPES[0].label,
+      description: e.description,
+      gross_amount: gross,
+      vat_amount: vat,
+      wht_rate: inferredRate,
+      wht_amount: wht,
+      net_paid: round2(Math.max(0, gross + vat - wht)),
+    };
+  });
+
+  const pnd3Rows = rows.filter((r) => r.wht_form_type === 'PND3');
+  const pnd53Rows = rows.filter((r) => r.wht_form_type === 'PND53');
+
+  const pnd3TaxBase = round2(pnd3Rows.reduce((s, r) => s + r.gross_amount, 0));
+  const pnd3WhtTotal = round2(pnd3Rows.reduce((s, r) => s + r.wht_amount, 0));
+  const pnd53TaxBase = round2(pnd53Rows.reduce((s, r) => s + r.gross_amount, 0));
+  const pnd53WhtTotal = round2(pnd53Rows.reduce((s, r) => s + r.wht_amount, 0));
+
+  return {
+    period: yearOrMonth,
+    rows,
+    pnd3Rows,
+    pnd53Rows,
+    pnd3Count: pnd3Rows.length,
+    pnd3TaxBase,
+    pnd3WhtTotal,
+    pnd53Count: pnd53Rows.length,
+    pnd53TaxBase,
+    pnd53WhtTotal,
+    totalTaxBase: round2(pnd3TaxBase + pnd53TaxBase),
+    totalWhtPayable: round2(pnd3WhtTotal + pnd53WhtTotal),
+    totalNetPaid: round2(rows.reduce((s, r) => s + r.net_paid, 0)),
+  };
+}
+
+export function exportWhtPayableCsv(
+  summary: WhtPayableSummary,
+  formFilter: 'ALL' | WhtFormType = 'ALL',
+): string {
+  const selectedRows =
+    formFilter === 'PND3'
+      ? summary.pnd3Rows
+      : formFilter === 'PND53'
+        ? summary.pnd53Rows
+        : summary.rows;
+
+  return unparseWithBom(
+    [
+      'period',
+      'form_type',
+      'date',
+      'wht_cert_no',
+      'entry_id',
+      'vendor_name',
+      'vendor_tax_id',
+      'vendor_address',
+      'wht_income_type',
+      'description',
+      'gross_amount',
+      'vat_amount',
+      'wht_rate',
+      'wht_amount',
+      'net_paid',
+    ],
+    selectedRows.map((r) => [
+      summary.period,
+      r.wht_form_type === 'PND53' ? 'ภ.ง.ด.53' : 'ภ.ง.ด.3',
+      r.date,
+      r.wht_cert_no,
+      r.entry_id,
+      r.vendor_name,
+      r.vendor_tax_id,
+      r.vendor_address,
+      r.wht_income_type,
+      r.description,
+      r.gross_amount.toFixed(2),
+      r.vat_amount.toFixed(2),
+      r.wht_rate.toFixed(4),
+      r.wht_amount.toFixed(2),
+      r.net_paid.toFixed(2),
     ]),
   );
 }

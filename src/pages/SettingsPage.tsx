@@ -440,17 +440,30 @@ export const SettingsPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <label className="inline-flex items-center gap-2 font-medium text-slate-700">
-            <input
-              type="checkbox"
-              checked={form.vatRegistered}
-              onChange={(e) =>
-                setForm({ ...form, vatRegistered: e.target.checked })
-              }
-              className="rounded border-slate-300"
-            />
-            จดทะเบียนภาษีมูลค่าเพิ่ม (VAT 7%) แล้ว
-          </label>
+          <div className="flex flex-col gap-2">
+            <label className="inline-flex items-center gap-2 font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={form.vatRegistered}
+                onChange={(e) =>
+                  setForm({ ...form, vatRegistered: e.target.checked })
+                }
+                className="rounded border-slate-300"
+              />
+              จดทะเบียนภาษีมูลค่าเพิ่ม (VAT 7%) แล้ว
+            </label>
+            <label className="inline-flex items-center gap-2 font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={Boolean(form.enableOutboundWht)}
+                onChange={(e) =>
+                  setForm({ ...form, enableOutboundWht: e.target.checked })
+                }
+                className="rounded border-slate-300"
+              />
+              เปิดระบบหักภาษี ณ ที่จ่ายขาจ่าย &amp; ออกใบ 50 ทวิ (จ้าง Outsource / เข้าระบบนิติบุคคล)
+            </label>
+          </div>
 
           <button
             type="submit"
@@ -467,6 +480,15 @@ export const SettingsPage: React.FC = () => {
             <AlertTriangle className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
             <span>
               <strong>โหมดผู้ประกอบการจดทะเบียน VAT 7% เปิดใช้งานอยู่:</strong> คุณสามารถเลือกคิด VAT 7% (แยกนอก) ในหน้าสร้างใบเสนอราคา/ใบแจ้งหนี้ บันทึก Input VAT รายจ่าย และสร้างรายงาน ภ.พ.30 / e-Tax Summary JSON ได้ที่หน้า <strong>ศูนย์ภาษี &amp; e-Tax Bridge</strong> (หมายเหตุ: เอกสาร PDF/JSON จากระบบเป็นเอกสารเตรียมข้อมูลภายใน — ยังไม่ใช่ e-Tax Invoice ลงลายมือชื่อ CA ตาม ม.86/4)
+            </span>
+          </div>
+        )}
+
+        {form.enableOutboundWht && (
+          <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>
+              <strong>โหมดออกใบ 50 ทวิ ขาจ่ายเปิดใช้งานอยู่:</strong> สามารถหักภาษี ณ ที่จ่าย 1%–5% ตอนบันทึกรายจ่ายจ้าง Outsource ในหน้า <strong>สมุดบัญชีรายรับ-รายจ่าย</strong> พิมพ์ใบ 50 ทวิ A4 และสรุปรายงานนำส่ง <strong>ภ.ง.ด.3 (บุคคลธรรมดา) / ภ.ง.ด.53 (นิติบุคคล)</strong> ได้ที่หน้าศูนย์ภาษี (ยื่นภายในวันที่ 7 ของเดือนถัดไป หรือวันที่ 15 ถ้ายื่น e-Filing)
             </span>
           </div>
         )}
