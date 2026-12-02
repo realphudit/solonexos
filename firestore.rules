@@ -46,6 +46,22 @@ service cloud.firestore {
       return isOrgMember(orgId) && (orgRole(orgId) in ['owner', 'accountant']);
     }
 
+    function userSettingsPath(userId) {
+      return /databases/$(database)/documents/users/$(userId)/settings/profile;
+    }
+
+    function isUserTrainingMode(userId) {
+      return exists(userSettingsPath(userId)) && get(userSettingsPath(userId)).data.isTrainingMode == true;
+    }
+
+    function orgSettingsPath(orgId) {
+      return /databases/$(database)/documents/orgs/$(orgId)/settings/profile;
+    }
+
+    function isOrgTrainingMode(orgId) {
+      return exists(orgSettingsPath(orgId)) && get(orgSettingsPath(orgId)).data.isTrainingMode == true;
+    }
+
     function isString(val) {
       return val is string;
     }
@@ -67,7 +83,8 @@ service cloud.firestore {
       return isNonEmptyString(data.shopName)
         && (data.businessMode in ['service', 'retail'])
         && (!('defaultWhtRate' in data) || (isNonNegativeNumber(data.defaultWhtRate) && data.defaultWhtRate <= 1))
-        && (!('vatRegistered' in data) || data.vatRegistered is bool);
+        && (!('vatRegistered' in data) || data.vatRegistered is bool)
+        && (!('isTrainingMode' in data) || data.isTrainingMode is bool);
     }
 
     function isValidCustomer(data, customerId) {
@@ -164,7 +181,8 @@ service cloud.firestore {
       match /documents/{docId} {
         allow read: if isOwner(userId);
         allow create, update: if isOwner(userId) && isValidDocument(request.resource.data, docId);
-        allow delete: if isOwner(userId);
+        // ใช้งานจริงลบได้เฉพาะ Draft เพื่อรักษา Audit Trail; ลบสถานะอื่นได้เฉพาะโหมดฝึกอบรม (isTrainingMode)
+        allow delete: if isOwner(userId) && (resource.data.status == 'Draft' || isUserTrainingMode(userId));
       }
 
       // 5. สมุดบัญชีรายรับ-รายจ่าย (ledger)
@@ -178,9 +196,9 @@ service cloud.firestore {
       match /stock_ledger/{moveId} {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId) && isValidStockLedgerEntry(request.resource.data, moveId);
-        // ไม่อนุญาตให้แก้ไขประวัติสต็อกย้อนหลังเพื่อรักษา Audit Trail (อนุญาต delete เฉพาะเจ้าของกรณี Reset ข้อมูลฝึกอบรม)
+        // ไม่อนุญาตให้แก้ไขประวัติสต็อกย้อนหลังเพื่อรักษา Audit Trail (อนุญาต delete เฉพาะโหมดฝึกอบรม)
         allow update: if false;
-        allow delete: if isOwner(userId);
+        allow delete: if isOwner(userId) && isUserTrainingMode(userId);
       }
     }
 
@@ -223,7 +241,7 @@ service cloud.firestore {
         allow create, update: if (canWriteOrgSales(orgId) || canWriteOrgFinance(orgId))
           && isValidDocument(request.resource.data, docId)
           && (request.resource.data.status != 'Cancelled' || isOrgOwner(orgId));
-        allow delete: if isOrgOwner(orgId);
+        allow delete: if isOrgOwner(orgId) && (resource.data.status == 'Draft' || isOrgTrainingMode(orgId));
       }
 
       match /ledger/{entryId} {
@@ -243,7 +261,7 @@ service cloud.firestore {
             || (canWriteOrgFinance(orgId) && request.resource.data.direction == 'IN'))
           && isValidStockLedgerEntry(request.resource.data, moveId);
         allow update: if false;
-        allow delete: if isOrgOwner(orgId);
+        allow delete: if isOrgOwner(orgId) && isOrgTrainingMode(orgId);
       }
     }
 

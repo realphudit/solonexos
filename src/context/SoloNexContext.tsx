@@ -1095,6 +1095,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           ...seed,
           settings: {
             ...liveBaseSettings,
+            isTrainingMode: true,
             updatedAt: new Date().toISOString(),
           },
         };

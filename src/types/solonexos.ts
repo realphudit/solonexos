@@ -62,6 +62,8 @@ export interface ShopSettings {
   promptPayId?: string;
   /** Used in seeded training scenarios (e.g. 2027-01-31) for deterministic overdue evaluation. Undefined in live usage. */
   demoAsOfDate?: string;
+  /** Marks workspace as training/demo mode so Firestore Rules allow resetting seeded non-Draft documents & stock_ledger. */
+  isTrainingMode?: boolean;
 }
 
 export interface PaymentRecord {

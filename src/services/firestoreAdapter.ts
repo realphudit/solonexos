@@ -688,6 +688,11 @@ export class FirestoreAdapter implements StorageAdapter {
 
   async replaceWithSeed(seed: SoloNexDataset): Promise<SoloNexDataset> {
     const cleanSeed = stripUndefined(seed);
+    // Write settings first so firestore.rules sees isTrainingMode == true before deleting seeded non-Draft docs
+    await setDoc(
+      this.userDoc('settings', 'profile', 'setting'),
+      this.cleanSettings(cleanSeed.settings),
+    );
     const subcols = [
       'customers',
       'items',
@@ -706,10 +711,6 @@ export class FirestoreAdapter implements StorageAdapter {
       }
     }
 
-    await setDoc(
-      this.userDoc('settings', 'profile', 'setting'),
-      this.cleanSettings(cleanSeed.settings),
-    );
     await this.batchWriteRecords(
       'customers',
       cleanSeed.customers,
