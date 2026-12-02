@@ -51,7 +51,8 @@ service cloud.firestore {
     }
 
     function isUserTrainingMode(userId) {
-      return exists(userSettingsPath(userId)) && get(userSettingsPath(userId)).data.isTrainingMode == true;
+      return exists(userSettingsPath(userId))
+        && get(userSettingsPath(userId)).data.get('isTrainingMode', false) == true;
     }
 
     function orgSettingsPath(orgId) {
@@ -59,7 +60,8 @@ service cloud.firestore {
     }
 
     function isOrgTrainingMode(orgId) {
-      return exists(orgSettingsPath(orgId)) && get(orgSettingsPath(orgId)).data.isTrainingMode == true;
+      return exists(orgSettingsPath(orgId))
+        && get(orgSettingsPath(orgId)).data.get('isTrainingMode', false) == true;
     }
 
     function isString(val) {

@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:rules": "firebase emulators:exec --only firestore --project solonexos-rules-test \"vitest run tests/firestoreRules.test.ts\"",
     "check:spark": "node scripts/check-spark-guardrails.mjs"
   },
   "dependencies": {
@@ -26,6 +27,7 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
     "@types/node": "^22.13.4",
     "@types/papaparse": "^5.3.15",
     "@types/qrcode": "^1.5.6",

@@ -69,6 +69,38 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
+export function sanitizeSettingsForFirestore(
+  settings: ShopSettings,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    shopName: settings.shopName || 'SoloNexOS Shop',
+    ownerName: settings.ownerName || '',
+    businessMode: settings.businessMode === 'retail' ? 'retail' : 'service',
+    taxId: settings.taxId || '',
+    address: settings.address || '',
+    phone: settings.phone || '',
+    defaultWhtRate: Math.max(0, Number(settings.defaultWhtRate) || 0),
+    vatRegistered: Boolean(settings.vatRegistered),
+    isTrainingMode: Boolean(settings.isTrainingMode),
+    branchCode: settings.branchCode || '00000',
+    bankName: settings.bankName || '',
+    bankAccountNo: settings.bankAccountNo || '',
+    bankAccountName: settings.bankAccountName || '',
+    promptPayId: settings.promptPayId || '',
+    updatedAt: settings.updatedAt || new Date().toISOString(),
+  };
+  if (settings.teamMembers && settings.teamMembers.length > 0) {
+    out.teamMembers = stripUndefined(settings.teamMembers);
+  }
+  if (settings.orgWorkspaceId?.trim()) {
+    out.orgWorkspaceId = settings.orgWorkspaceId.trim();
+  }
+  if (settings.demoAsOfDate) {
+    out.demoAsOfDate = settings.demoAsOfDate;
+  }
+  return stripUndefined(out);
+}
+
 export class FirestoreAdapter implements StorageAdapter {
   private readonly db: Firestore;
   private readonly uid: string;
@@ -97,32 +129,7 @@ export class FirestoreAdapter implements StorageAdapter {
   }
 
   private cleanSettings(settings: ShopSettings): Record<string, unknown> {
-    const out: Record<string, unknown> = {
-      shopName: settings.shopName || 'SoloNexOS Shop',
-      ownerName: settings.ownerName || '',
-      businessMode: settings.businessMode === 'retail' ? 'retail' : 'service',
-      taxId: settings.taxId || '',
-      address: settings.address || '',
-      phone: settings.phone || '',
-      defaultWhtRate: Math.max(0, Number(settings.defaultWhtRate) || 0),
-      vatRegistered: Boolean(settings.vatRegistered),
-      branchCode: settings.branchCode || '00000',
-      bankName: settings.bankName || '',
-      bankAccountNo: settings.bankAccountNo || '',
-      bankAccountName: settings.bankAccountName || '',
-      promptPayId: settings.promptPayId || '',
-      updatedAt: settings.updatedAt || new Date().toISOString(),
-    };
-    if (settings.teamMembers && settings.teamMembers.length > 0) {
-      out.teamMembers = stripUndefined(settings.teamMembers);
-    }
-    if (settings.orgWorkspaceId?.trim()) {
-      out.orgWorkspaceId = settings.orgWorkspaceId.trim();
-    }
-    if (settings.demoAsOfDate) {
-      out.demoAsOfDate = settings.demoAsOfDate;
-    }
-    return stripUndefined(out);
+    return sanitizeSettingsForFirestore(settings);
   }
 
   async loadAll(): Promise<SoloNexDataset> {

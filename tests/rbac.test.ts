@@ -6,6 +6,8 @@ import {
   hasPermission,
   listRolePermissions,
 } from '../src/domain/rbac';
+import { sanitizeSettingsForFirestore } from '../src/services/firestoreAdapter';
+import { createCaseASeed } from '../src/seed';
 
 describe('Multi-User RBAC & Firestore Organization Security Rules', () => {
   it('enforces exact capability boundaries across Owner, Accountant, Staff & Viewer', () => {
@@ -74,5 +76,12 @@ describe('Multi-User RBAC & Firestore Organization Security Rules', () => {
     expect(rules).toContain(
       'allow delete: if isOrgOwner(orgId) && isOrgTrainingMode(orgId);',
     );
+  });
+
+  it('preserves isTrainingMode as an explicit boolean in sanitizeSettingsForFirestore', () => {
+    const base = createCaseASeed().settings;
+    expect(sanitizeSettingsForFirestore({ ...base, isTrainingMode: true }).isTrainingMode).toBe(true);
+    expect(sanitizeSettingsForFirestore({ ...base, isTrainingMode: false }).isTrainingMode).toBe(false);
+    expect(sanitizeSettingsForFirestore({ ...base, isTrainingMode: undefined }).isTrainingMode).toBe(false);
   });
 });
