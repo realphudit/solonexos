@@ -18,6 +18,7 @@ import {
   type RecordPaymentInput,
   type RecordPaymentPlan,
   type StockAdjustmentPlan,
+  type StockPurchaseExpenseInput,
   type SubmissionPlan,
 } from '../domain/documentLifecycle';
 import { getSeedDataset } from '../seed';
@@ -134,6 +135,7 @@ export class LocalStorageAdapter implements StorageAdapter {
     qty: number,
     date: string,
     note: string,
+    purchaseExpense?: StockPurchaseExpenseInput,
   ): Promise<StockAdjustmentPlan> {
     const data = this.read();
     const item = data.items.find((it) => it.item_id === itemId);
@@ -147,6 +149,8 @@ export class LocalStorageAdapter implements StorageAdapter {
       date,
       data.stockLedger.map((m) => m.move_id),
       note,
+      data.ledger.map((l) => l.entry_id),
+      purchaseExpense,
     );
     const items = data.items.map((it) =>
       it.item_id === itemId ? plan.updatedItem : it,
@@ -155,6 +159,7 @@ export class LocalStorageAdapter implements StorageAdapter {
       ...data,
       items,
       stockLedger: [...data.stockLedger, plan.stockMove],
+      ledger: plan.ledgerEntry ? [...data.ledger, plan.ledgerEntry] : data.ledger,
     });
     return plan;
   }

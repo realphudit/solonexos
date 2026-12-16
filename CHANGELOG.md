@@ -2,6 +2,29 @@
 
 รายการเปลี่ยนแปลงของ SoloNexOS เรียงจากล่าสุดไปเก่าสุด เขียนไว้ให้ทั้งคนและ AI coding agent (เช่น Google Antigravity, Claude Code) ที่มาทำงานต่อใน repo นี้อ่านแล้วเข้าใจบริบทได้ทันทีโดยไม่ต้องไล่ดู commit log ย้อนหลัง
 
+## 2026-12-16 — Security Rules Training Mode, Emulator CI & FlowAccount-Inspired UX Upgrades (Phases A–D)
+
+### Security, Testing & CI
+1. **Training Mode Guard for Firestore Delete Rules (`b82236b`, `26290a4`)**
+   - เพิ่ม `settings.isTrainingMode?: boolean` และล็อก `firestore.rules` ให้ `documents/{docId}` ลบได้เฉพาะ `Draft` และ `stock_ledger` เป็น append-only (ลบสถานะอื่น/ประวัติสต็อกได้เฉพาะเมื่อ `isTrainingMode == true` สำหรับรีเซ็ตชุดฝึกอบรม)
+   - แก้ `sanitizeSettingsForFirestore()` ใน `src/services/firestoreAdapter.ts` ให้ส่ง `isTrainingMode` ขึ้น Firestore ครบถ้วน และเพิ่มปุ่ม **"เริ่มใช้งานจริง (ปิดโหมดฝึกอบรม)"** ใน `SettingsPage.tsx`
+2. **Firestore Emulator Functional Tests in GitHub Actions (`77286af`, `1f26ce5`)**
+   - เพิ่ม `firebase-tools` ใน `devDependencies` และอัปเดต `.github/workflows/ci.yml` ให้รัน `npm run test:rules` บน GitHub Actions จริงด้วย Java 21 + Emulator Cache
+
+### FlowAccount-Inspired UX & Accounting Features
+1. **Phase A — Search/Date Filters, 1-Click Cash Sale & Internal Notes (`64636f0`)**
+   - เพิ่มช่องค้นหา + ตัวกรองช่วงวันที่ใน `DocumentsPage.tsx` และ `LedgerPage.tsx` (`src/domain/searchFilters.ts`)
+   - เพิ่มปุ่ม **ขายสด (Submit & รับเงินทันที)** (`planCashSale` + `cashSaleDocument`) ที่สร้าง/ยืนยันเอกสาร ตัดสต็อก และรับชำระเต็มจำนวนแบบ Atomic Transaction ทั้ง Demo และ Live Firestore (รองรับสิทธิ์ `owner` และ `staff`)
+   - แยกโน้ต 2 ชั้น (`notes` แสดงบน PDF vs `internal_notes` เฉพาะภายในบริษัท ไม่พิมพ์บน `PrintDocumentView.tsx`)
+2. **Phase B — Unified Customer/Vendor Contacts & RD Prep `.txt` Export (`9820a0c`)**
+   - เพิ่ม `contact_role` (`customer` / `vendor` / `both`) และ `address` ใน `Customer` + `CustomersPage.tsx` พร้อม Auto-fill ผู้ขาย/Outsource ใน `LedgerPage.tsx` สำหรับภาษีซื้อและ 50 ทวิ
+   - เพิ่มปุ่ม Export ไฟล์ **RD Prep `.txt`** (คั่นด้วย `|`, UTF-8, CRLF, วันที่ พ.ศ. `DD/MM/YYYY`) สำหรับ ภ.ง.ด.3 และ ภ.ง.ด.53 ฝั่ง client 100% ใน `TaxCenterPage.tsx`
+3. **Phase C — Full-Page Document Editor, Discount & VAT Inclusive/Exclusive (`3cfeb0b`)**
+   - ยกเครื่อง `DocumentFormModal.tsx` เป็น **Full-Page Document Editor** พร้อม Sticky Save Bar, ปุ่มเครดิตเทอมด่วน, **ส่วนลดท้ายบิล (`บาท` / `%`)**, และโหมด **VAT 7% แยกนอก vs รวมใน** (ถอดฐานภาษี + คำนวณ WHT บนฐานก่อน VAT อัตโนมัติ)
+4. **Phase D — Stock-Purchase Link & Dashboard Top 5 / Period Presets**
+   - เชื่อมการรับสต็อกเข้า (`adjustStock`) กับการบันทึกรายจ่าย `ซื้อสินค้าเข้าคลัง (Stock Purchase)` และ Input VAT 7% เข้าสมุดบัญชีและรายงาน ภ.พ.30 แบบ Atomic ใน `ItemsPage.tsx`
+   - เพิ่มการ์ด **Top 5 สินค้า/บริการขายดี & Top 5 ลูกค้ายอดขายสูงสุด** (`TopRankingsPanel.tsx`), ตัวกรองรายไตรมาส และปุ่มช่วงเวลาด่วน (`ทั้งหมด` / `เดือนนี้` / `ไตรมาสนี้` / `ปีนี้`) บน `DashboardPage.tsx`
+
 ## 2026-12-02 — Dependency security audit & CI fix (by Claude Code)
 
 **บริบท:** ตรวจสอบความปลอดภัยของโค้ด `SoloNexOS` ทั้ง repo ตามคำขอของเจ้าของโปรเจกต์ (อ่าน Firestore rules, domain logic, CSV bridge, PromptPay QR generator, RBAC) แล้วอัปเกรด dependency ที่มีช่องโหว่

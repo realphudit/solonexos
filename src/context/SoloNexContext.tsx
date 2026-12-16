@@ -28,6 +28,7 @@ import {
   type CashSaleInput,
   type IssueCreditNoteInput,
   type RecordPaymentInput,
+  type StockPurchaseExpenseInput,
 } from '../domain/documentLifecycle';
 import {
   assertPermission,
@@ -84,7 +85,7 @@ interface SoloNexContextValue {
   dataset: SoloNexDataset;
   periodFilter: PeriodFilter;
   setPeriodFilter: (filter: PeriodFilter) => void;
-  availablePeriods: { years: string[]; months: string[] };
+  availablePeriods: { years: string[]; quarters: string[]; months: string[] };
   metrics: DashboardMetrics;
   alerts: AlertSummary;
   initialLoading: boolean;
@@ -129,6 +130,7 @@ interface SoloNexContextValue {
     qty: number,
     date: string,
     note: string,
+    purchaseExpense?: StockPurchaseExpenseInput,
   ) => Promise<boolean>;
   saveDraftDocument: (doc: BusinessDocument) => Promise<boolean>;
   deleteDraftDocument: (docId: string) => Promise<boolean>;
@@ -719,21 +721,40 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
       qty: number,
       date: string,
       note: string,
+      purchaseExpense?: StockPurchaseExpenseInput,
     ): Promise<boolean> => {
       const plan = await runMutation(
-        (adapter) => adapter.adjustStock(itemId, direction, qty, date, note),
+        (adapter) => {
+          assertPermission(activeRole, 'stock:adjust', 'ปรับยอดสต็อกสินค้า');
+          if (purchaseExpense) {
+            assertPermission(
+              activeRole,
+              'ledger:write',
+              'บันทึกรายจ่ายค่าซื้อสินค้า/ภาษีซื้อ',
+            );
+          }
+          return adapter.adjustStock(
+            itemId,
+            direction,
+            qty,
+            date,
+            note,
+            purchaseExpense,
+          );
+        },
         (p, prev) => ({
           ...prev,
           items: upsertById(prev.items, p.updatedItem, (x) => x.item_id),
           stockLedger: [...prev.stockLedger, p.stockMove],
+          ledger: p.ledgerEntry ? [p.ledgerEntry, ...prev.ledger] : prev.ledger,
         }),
-        `บันทึกปรับสต็อก (${direction}) ${qty} หน่วยเรียบร้อย`,
-        'stock:adjust',
-        'ปรับยอดสต็อกสินค้า',
+        purchaseExpense
+          ? `รับสต็อกเข้า +${qty} หน่วย และบันทึกรายจ่ายซื้อสินค้าลงสมุดบัญชีเรียบร้อย`
+          : `บันทึกปรับสต็อก (${direction}) ${qty} หน่วยเรียบร้อย`,
       );
       return plan !== null;
     },
-    [runMutation],
+    [activeRole, runMutation],
   );
 
   const saveDraftDocument = useCallback(

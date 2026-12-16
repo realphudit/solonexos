@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { createCaseASeed, createCaseBSeed } from '../src/seed';
-import { calculateDashboardMetrics } from '../src/domain/calculations';
+import {
+  calculateDashboardMetrics,
+  getAvailablePeriods,
+  getQuarterFromYmd,
+  matchesPeriod,
+} from '../src/domain/calculations';
 import { computeAlerts } from '../src/domain/alerts';
 import {
   planCreditNote,
   planRecordPayment,
+  recalculateDocumentTotals,
 } from '../src/domain/documentLifecycle';
 import type { BusinessDocument, LedgerEntry } from '../src/types/solonexos';
 
@@ -367,5 +373,82 @@ describe('Sprint P0 Regression: Period Filter, Multi-Year VAT, Standalone CSV In
     expect(mCn.creditNoteTotal).toBe(2000);
     expect(mCn.recognizedRevenue).toBe(116500);
     expect(mCn.totalOpex).toBe(24900);
+  });
+
+  it('supports quarterly period filters and computes Top 5 items & customers (with discount proration)', () => {
+    expect(getQuarterFromYmd('2027-01-31')).toBe('2027-Q1');
+    expect(getQuarterFromYmd('2027-04-01')).toBe('2027-Q2');
+    expect(getQuarterFromYmd('2027-09-30')).toBe('2027-Q3');
+    expect(getQuarterFromYmd('2027-12-15')).toBe('2027-Q4');
+
+    expect(matchesPeriod('2027-03-10', { type: 'quarter', value: '2027-Q1' })).toBe(true);
+    expect(matchesPeriod('2027-04-01', { type: 'quarter', value: '2027-Q1' })).toBe(false);
+
+    const caseB = createCaseBSeed();
+    const discountedInv = recalculateDocumentTotals({
+      ...caseB.documents[0],
+      doc_id: 'ORD-Q2-DISC',
+      date: '2027-05-10',
+      due_date: '2027-05-10',
+      customer_id: 'CUST-B01',
+      customer_name: 'TikTok Shop',
+      items: [
+        {
+          item_id: 'SKU-01',
+          item_name: 'ผ้าขาวม้าทอมือพรีเมียม',
+          qty: 2,
+          unit_price: 500,
+          cost_price: 200,
+          line_total: 1000,
+        },
+      ],
+      discount_type: 'percent',
+      discount_value: 20,
+      status: 'Paid',
+      paid_date: '2027-05-10',
+    });
+
+    const docs = [...caseB.documents, discountedInv];
+    const periods = getAvailablePeriods(docs, caseB.ledger);
+    expect(periods.quarters).toEqual(['2027-Q2', '2027-Q1']);
+
+    const q2Metrics = calculateDashboardMetrics(
+      docs,
+      caseB.ledger,
+      'retail',
+      '2027-05-31',
+      { type: 'quarter', value: '2027-Q2' },
+    );
+    expect(q2Metrics.recognizedRevenue).toBe(800);
+    expect(q2Metrics.topItems).toHaveLength(1);
+    expect(q2Metrics.topItems[0]).toEqual({
+      item_id: 'SKU-01',
+      item_name: 'ผ้าขาวม้าทอมือพรีเมียม',
+      qty: 2,
+      revenue: 800,
+    });
+    expect(q2Metrics.topCustomers).toHaveLength(1);
+    expect(q2Metrics.topCustomers[0]).toEqual({
+      customer_id: 'CUST-B01',
+      customer_name: 'TikTok Shop',
+      docCount: 1,
+      revenue: 800,
+    });
+
+    const allMetrics = calculateDashboardMetrics(
+      docs,
+      caseB.ledger,
+      'retail',
+      '2027-05-31',
+    );
+    expect(allMetrics.topItems.length).toBeLessThanOrEqual(5);
+    expect(allMetrics.topItems.length).toBeGreaterThan(0);
+    expect(allMetrics.topItems[0].revenue).toBeGreaterThanOrEqual(
+      allMetrics.topItems[allMetrics.topItems.length - 1].revenue,
+    );
+    expect(allMetrics.topCustomers.length).toBeLessThanOrEqual(5);
+    expect(allMetrics.topCustomers[0].revenue).toBeGreaterThanOrEqual(
+      allMetrics.topCustomers[allMetrics.topCustomers.length - 1].revenue,
+    );
   });
 });

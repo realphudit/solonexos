@@ -27,7 +27,7 @@ export interface WorkspaceMember {
 export type StorageMode = 'demo' | 'live';
 export type DemoCaseKey = 'caseA' | 'caseB';
 export interface PeriodFilter {
-  type: 'all' | 'year' | 'month';
+  type: 'all' | 'year' | 'quarter' | 'month';
   value?: string;
 }
 export type NavPage =
@@ -202,6 +202,20 @@ export interface BreakdownBucket {
   amount: number;
 }
 
+export interface TopItemMetric {
+  item_id: string;
+  item_name: string;
+  qty: number;
+  revenue: number;
+}
+
+export interface TopCustomerMetric {
+  customer_id: string;
+  customer_name: string;
+  docCount: number;
+  revenue: number;
+}
+
 export interface DashboardMetrics {
   businessMode: BusinessMode;
   asOfDate: string;
@@ -245,9 +259,11 @@ export interface DashboardMetrics {
   vatRemaining: number;
   vatProgressPct: number;
   vatAlertLevel: 'safe' | 'warning' | 'danger';
-  // Charts
+  // Charts & Rankings
   revenueByChannel: BreakdownBucket[];
   expenseByCategory: BreakdownBucket[];
+  topItems: TopItemMetric[];
+  topCustomers: TopCustomerMetric[];
 }
 
 export interface OverdueInvoiceAlert {

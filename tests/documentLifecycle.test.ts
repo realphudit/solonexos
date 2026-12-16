@@ -605,4 +605,50 @@ describe('Document Lifecycle, 1-Click QT->INV & Oversell Guard', () => {
     expect(clampedPct.discount_amount).toBe(10000);
     expect(clampedPct.gross_amount).toBe(0);
   });
+
+  it('links stock intake (IN) with purchase expense & Input VAT ledger entry via planStockAdjustment', () => {
+    const caseB = createCaseBSeed();
+    const sku02 = caseB.items.find((i) => i.item_id === 'SKU-02')!;
+
+    const adjPlan = planStockAdjustment(
+      sku02,
+      'IN',
+      40,
+      '2027-02-12',
+      caseB.stockLedger.map((m) => m.move_id),
+      'รับล็อตใหม่จากโรงงาน',
+      caseB.ledger.map((l) => l.entry_id),
+      {
+        amount: 3000,
+        vatAmount: 210,
+        taxInvoiceNo: 'TIV-2027-099',
+        vendorName: 'โรงงานขอนแก่นซัพพลาย จำกัด',
+        vendorTaxId: '0405560000123',
+      },
+    );
+
+    expect(adjPlan.updatedItem.current_stock).toBe(sku02.current_stock + 40);
+    expect(adjPlan.stockMove.direction).toBe('IN');
+    expect(adjPlan.ledgerEntry).toBeDefined();
+    expect(adjPlan.ledgerEntry?.entry_id.startsWith('LED-STK-')).toBe(true);
+    expect(adjPlan.ledgerEntry?.type).toBe('EXPENSE');
+    expect(adjPlan.ledgerEntry?.category).toBe('ซื้อสินค้าเข้าคลัง (Stock Purchase)');
+    expect(adjPlan.ledgerEntry?.amount).toBe(3000);
+    expect(adjPlan.ledgerEntry?.vat_amount).toBe(210);
+    expect(adjPlan.ledgerEntry?.tax_invoice_no).toBe('TIV-2027-099');
+    expect(adjPlan.ledgerEntry?.vendor_name).toBe('โรงงานขอนแก่นซัพพลาย จำกัด');
+
+    expect(() =>
+      planStockAdjustment(
+        sku02,
+        'IN',
+        10,
+        '2027-02-12',
+        [],
+        'test invalid amount',
+        [],
+        { amount: 0 },
+      ),
+    ).toThrow(/ยอดซื้อสินค้าเข้าคลังต้องมากกว่า 0/);
+  });
 });

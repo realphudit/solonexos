@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowUpDown, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
-import { getTodayYmd } from '../domain/calculations';
+import { getTodayYmd, round2 } from '../domain/calculations';
 import {
   assertSafeDocId,
   generateNextId,
@@ -17,9 +17,11 @@ export const ItemsPage: React.FC = () => {
     upsertItem,
     deleteItem,
     adjustStock,
+    can,
     notify,
   } = useSoloNex();
   const isRetail = dataset.settings.businessMode === 'retail';
+  const canWriteLedger = can('ledger:write');
 
   const [editing, setEditing] = useState<Item | null>(null);
   const [isNew, setIsNew] = useState(false);
@@ -30,6 +32,46 @@ export const ItemsPage: React.FC = () => {
   const [adjQty, setAdjQty] = useState<number>(10);
   const [adjNote, setAdjNote] = useState<string>('รับสินค้าเข้าคลังเพิ่มเติม');
   const [adjusting, setAdjusting] = useState(false);
+  const [recordPurchaseExpense, setRecordPurchaseExpense] = useState(false);
+  const [purchaseAmount, setPurchaseAmount] = useState<number>(0);
+  const [purchaseHasVat, setPurchaseHasVat] = useState(false);
+  const [purchaseVatAmount, setPurchaseVatAmount] = useState<number>(0);
+  const [purchaseTaxInvoiceNo, setPurchaseTaxInvoiceNo] = useState('');
+  const [purchaseVendorId, setPurchaseVendorId] = useState('');
+  const [purchaseVendorName, setPurchaseVendorName] = useState('');
+  const [purchaseVendorTaxId, setPurchaseVendorTaxId] = useState('');
+
+  const vendorContacts = dataset.customers.filter(
+    (c) => c.contact_role === 'vendor' || c.contact_role === 'both',
+  );
+  const otherContacts = dataset.customers.filter(
+    (c) => c.contact_role !== 'vendor' && c.contact_role !== 'both',
+  );
+
+  const openStockAdjustModal = (item: Item) => {
+    const defaultQty = 20;
+    const defaultAmt = round2(defaultQty * item.cost_price);
+    setStockModalItem(item);
+    setAdjDirection('IN');
+    setAdjQty(defaultQty);
+    setAdjNote('เติมสต็อกสินค้าเข้าคลัง');
+    setRecordPurchaseExpense(false);
+    setPurchaseAmount(defaultAmt);
+    setPurchaseHasVat(false);
+    setPurchaseVatAmount(0);
+    setPurchaseTaxInvoiceNo('');
+    setPurchaseVendorId('');
+    setPurchaseVendorName('');
+    setPurchaseVendorTaxId('');
+  };
+
+  const handlePickPurchaseVendor = (contactId: string) => {
+    setPurchaseVendorId(contactId);
+    const contact = dataset.customers.find((c) => c.customer_id === contactId);
+    if (!contact) return;
+    setPurchaseVendorName(contact.name);
+    setPurchaseVendorTaxId(contact.tax_id || '');
+  };
 
   const [confirmDelete, setConfirmDelete] = useState<Item | null>(null);
 
@@ -112,12 +154,23 @@ export const ItemsPage: React.FC = () => {
         storageMode === 'demo' && dataset.settings.demoAsOfDate
           ? dataset.settings.demoAsOfDate
           : getTodayYmd();
+      const shouldRecordExpense =
+        adjDirection === 'IN' && recordPurchaseExpense && canWriteLedger;
       const ok = await adjustStock(
         stockModalItem.item_id,
         adjDirection,
         adjQty,
         effectiveDate,
         adjNote,
+        shouldRecordExpense
+          ? {
+              amount: purchaseAmount,
+              vatAmount: purchaseHasVat ? purchaseVatAmount : 0,
+              taxInvoiceNo: purchaseTaxInvoiceNo,
+              vendorName: purchaseVendorName,
+              vendorTaxId: purchaseVendorTaxId,
+            }
+          : undefined,
       );
       if (ok) setStockModalItem(null);
     } finally {
@@ -238,12 +291,7 @@ export const ItemsPage: React.FC = () => {
                     {isRetail && item.item_type === 'Product' && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setStockModalItem(item);
-                          setAdjDirection('IN');
-                          setAdjQty(20);
-                          setAdjNote('เติมสต็อกสินค้าเข้าคลัง');
-                        }}
+                        onClick={() => openStockAdjustModal(item)}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-50 text-sky-700 hover:bg-sky-100 font-semibold"
                         title="ปรับยอดสต็อก IN/OUT"
                       >
@@ -508,8 +556,8 @@ export const ItemsPage: React.FC = () => {
 
       {/* Adjust Stock Modal */}
       {stockModalItem && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-heading font-bold text-base text-brand-navy">
                 ปรับสต็อกสินค้า: {stockModalItem.item_id}
@@ -527,7 +575,8 @@ export const ItemsPage: React.FC = () => {
               {stockModalItem.name} · คงเหลือปัจจุบัน:{' '}
               <strong>
                 {stockModalItem.current_stock} {stockModalItem.unit}
-              </strong>
+              </strong>{' '}
+              · ต้นทุนอ้างอิง: ฿{formatThb(stockModalItem.cost_price)}/{stockModalItem.unit}
             </p>
             <form onSubmit={handleAdjustSubmit} className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
@@ -537,9 +586,13 @@ export const ItemsPage: React.FC = () => {
                   </label>
                   <select
                     value={adjDirection}
-                    onChange={(e) =>
-                      setAdjDirection(e.target.value as StockDirection)
-                    }
+                    onChange={(e) => {
+                      const nextDir = e.target.value as StockDirection;
+                      setAdjDirection(nextDir);
+                      if (nextDir === 'OUT') {
+                        setRecordPurchaseExpense(false);
+                      }
+                    }}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2"
                   >
                     <option value="IN">รับเข้า (IN +)</option>
@@ -555,9 +608,17 @@ export const ItemsPage: React.FC = () => {
                     min={1}
                     required
                     value={adjQty}
-                    onChange={(e) =>
-                      setAdjQty(Math.max(1, Number(e.target.value) || 0))
-                    }
+                    onChange={(e) => {
+                      const nextQty = Math.max(1, Number(e.target.value) || 0);
+                      setAdjQty(nextQty);
+                      if (adjDirection === 'IN' && stockModalItem) {
+                        const nextAmt = round2(nextQty * stockModalItem.cost_price);
+                        setPurchaseAmount(nextAmt);
+                        if (purchaseHasVat) {
+                          setPurchaseVatAmount(round2(nextAmt * 0.07));
+                        }
+                      }
+                    }}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2"
                   />
                 </div>
@@ -574,6 +635,171 @@ export const ItemsPage: React.FC = () => {
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
               </div>
+
+              {adjDirection === 'IN' && (
+                canWriteLedger ? (
+                  <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200 space-y-2.5">
+                    <label className="inline-flex items-center gap-2 font-semibold text-sky-950">
+                      <input
+                        type="checkbox"
+                        checked={recordPurchaseExpense}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setRecordPurchaseExpense(checked);
+                          if (checked && purchaseAmount <= 0) {
+                            setPurchaseAmount(
+                              round2(adjQty * stockModalItem.cost_price),
+                            );
+                          }
+                        }}
+                        className="rounded border-sky-400"
+                      />
+                      บันทึกรายจ่ายค่าซื้อสินค้า / ภาษีซื้อลงสมุดบัญชีพร้อมกัน
+                    </label>
+
+                    {recordPurchaseExpense && (
+                      <div className="space-y-2 pt-1 border-t border-sky-200">
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            เลือกผู้ขาย / ซัพพลายเออร์ (Auto-fill)
+                          </label>
+                          <select
+                            value={purchaseVendorId}
+                            onChange={(e) => handlePickPurchaseVendor(e.target.value)}
+                            className="w-full rounded-lg border border-sky-300 bg-white px-2.5 py-1.5 font-semibold text-slate-800"
+                          >
+                            <option value="">-- พิมพ์เอง หรือเลือกจากสมุดผู้ติดต่อ --</option>
+                            {vendorContacts.length > 0 && (
+                              <optgroup label="ผู้จำหน่าย / Outsource">
+                                {vendorContacts.map((c) => (
+                                  <option key={c.customer_id} value={c.customer_id}>
+                                    {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {otherContacts.length > 0 && (
+                              <optgroup label="ผู้ติดต่ออื่นๆ">
+                                {otherContacts.map((c) => (
+                                  <option key={c.customer_id} value={c.customer_id}>
+                                    {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                          </select>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block font-semibold text-slate-600 mb-1">
+                              ยอดซื้อสินค้าก่อน VAT (บาท)
+                            </label>
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              required={recordPurchaseExpense}
+                              value={purchaseAmount || ''}
+                              onChange={(e) => {
+                                const nextAmt = Math.max(0, Number(e.target.value) || 0);
+                                setPurchaseAmount(nextAmt);
+                                if (purchaseHasVat) {
+                                  setPurchaseVatAmount(round2(nextAmt * 0.07));
+                                }
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
+                            />
+                          </div>
+                          <div className="flex items-end pb-1">
+                            <label className="inline-flex items-center gap-2 font-semibold text-sky-900">
+                              <input
+                                type="checkbox"
+                                checked={purchaseHasVat}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setPurchaseHasVat(checked);
+                                  if (checked) {
+                                    setPurchaseVatAmount(round2(purchaseAmount * 0.07));
+                                  }
+                                }}
+                                className="rounded border-sky-400"
+                              />
+                              มีใบกำกับภาษีซื้อ (Input VAT 7% — รวมเข้า ภ.พ.30)
+                            </label>
+                          </div>
+                        </div>
+
+                        {purchaseHasVat && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                            <div>
+                              <label className="block font-semibold text-slate-600 mb-1">
+                                ยอดภาษีซื้อ 7% (บาท)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={purchaseVatAmount || ''}
+                                onChange={(e) =>
+                                  setPurchaseVatAmount(
+                                    Math.max(0, Number(e.target.value) || 0),
+                                  )
+                                }
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-semibold text-slate-600 mb-1">
+                                เลขที่ใบกำกับภาษีผู้ขาย
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="เช่น TIV-2027-010"
+                                value={purchaseTaxInvoiceNo}
+                                onChange={(e) => setPurchaseTaxInvoiceNo(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-semibold text-slate-600 mb-1">
+                                ชื่อผู้ขาย / ร้านค้า
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="ชื่อบริษัทผู้ขาย"
+                                value={purchaseVendorName}
+                                onChange={(e) => setPurchaseVendorName(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-semibold text-slate-600 mb-1">
+                                Tax ID ผู้ขาย 13 หลัก
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="01055..."
+                                value={purchaseVendorTaxId}
+                                onChange={(e) => setPurchaseVendorTaxId(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                              />
+                            </div>
+                          </div>
+                        )}
+                        <div className="text-[11px] text-sky-800">
+                          ระบบจะลงหมวด &quot;ซื้อสินค้าเข้าคลัง (Stock Purchase)&quot; ในสมุดบัญชี และส่งภาษีซื้อเข้า ภ.พ.30 ให้อัตโนมัติเมื่อระบุ Input VAT
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-500">
+                    สิทธิ์ปัจจุบันปรับสต็อกได้เท่านั้น (ไม่สามารถลงบัญชีรายจ่ายพร้อมกัน)
+                  </div>
+                )
+              )}
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"

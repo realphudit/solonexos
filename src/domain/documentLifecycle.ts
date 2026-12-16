@@ -804,9 +804,18 @@ export function planDocumentCancellation(
   };
 }
 
+export interface StockPurchaseExpenseInput {
+  amount: number;
+  vatAmount?: number;
+  taxInvoiceNo?: string;
+  vendorName?: string;
+  vendorTaxId?: string;
+}
+
 export interface StockAdjustmentPlan {
   updatedItem: Item;
   stockMove: StockLedgerEntry;
+  ledgerEntry?: LedgerEntry;
 }
 
 export function planStockAdjustment(
@@ -816,6 +825,8 @@ export function planStockAdjustment(
   date: string,
   existingMoveIds: string[],
   note: string,
+  existingLedgerIds: string[] = [],
+  purchaseExpense?: StockPurchaseExpenseInput,
 ): StockAdjustmentPlan {
   if (item.item_type !== 'Product') {
     throw new Error(`${item.name} เป็นบริการ (Service) ไม่มีสต็อกสินค้าให้ปรับยอด`);
@@ -834,21 +845,48 @@ export function planStockAdjustment(
   }
 
   const moveId = generateNextId('STK-ADJ-', existingMoveIds);
-  return {
-    updatedItem: { ...item, current_stock: newBalance },
-    stockMove: {
-      move_id: moveId,
-      date,
-      item_id: item.item_id,
-      doc_ref: 'MANUAL-ADJ',
-      direction,
-      qty_change: delta,
-      balance_after: newBalance,
-      note:
-        note.trim() ||
-        (direction === 'IN' ? 'รับสินค้าเข้าคลัง' : 'ปรับลดสต็อก'),
-    },
+  const stockMove: StockLedgerEntry = {
+    move_id: moveId,
+    date,
+    item_id: item.item_id,
+    doc_ref: 'MANUAL-ADJ',
+    direction,
+    qty_change: delta,
+    balance_after: newBalance,
+    note:
+      note.trim() ||
+      (direction === 'IN' ? 'รับสินค้าเข้าคลัง' : 'ปรับลดสต็อก'),
   };
+  const updatedItem: Item = { ...item, current_stock: newBalance };
+
+  if (direction === 'IN' && purchaseExpense) {
+    const cleanAmount = round2(Number(purchaseExpense.amount) || 0);
+    if (cleanAmount <= 0) {
+      throw new Error('ยอดซื้อสินค้าเข้าคลังต้องมากกว่า 0 บาท');
+    }
+    const cleanVat = round2(Math.max(0, Number(purchaseExpense.vatAmount) || 0));
+    const entryId = generateNextId('LED-STK-', existingLedgerIds);
+    const ledgerEntry: LedgerEntry = stripUndefined({
+      entry_id: entryId,
+      date,
+      type: 'EXPENSE',
+      category: 'ซื้อสินค้าเข้าคลัง (Stock Purchase)',
+      doc_ref: purchaseExpense.taxInvoiceNo?.trim() || stockMove.move_id,
+      customer_id: '',
+      description: `ซื้อสินค้าเข้าคลัง: ${item.name} (+${cleanQty} ${item.unit})`,
+      amount: cleanAmount,
+      wht_amount: 0,
+      status: 'Paid',
+      note: note.trim() || `รับสินค้าเข้าคลัง ${item.item_id}`,
+      vat_amount: cleanVat > 0 ? cleanVat : undefined,
+      tax_invoice_no: purchaseExpense.taxInvoiceNo?.trim() || undefined,
+      vendor_name: purchaseExpense.vendorName?.trim() || undefined,
+      vendor_tax_id: purchaseExpense.vendorTaxId?.trim() || undefined,
+    });
+    return { updatedItem, stockMove, ledgerEntry };
+  }
+
+  return { updatedItem, stockMove };
 }
 
 /**

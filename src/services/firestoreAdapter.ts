@@ -31,6 +31,7 @@ import {
   type RecordPaymentInput,
   type RecordPaymentPlan,
   type StockAdjustmentPlan,
+  type StockPurchaseExpenseInput,
   type SubmissionPlan,
 } from '../domain/documentLifecycle';
 import { createCaseASeed } from '../seed/caseA';
@@ -222,6 +223,7 @@ export class FirestoreAdapter implements StorageAdapter {
     qty: number,
     date: string,
     note: string,
+    purchaseExpense?: StockPurchaseExpenseInput,
   ): Promise<StockAdjustmentPlan> {
     return runTransaction(this.db, async (transaction) => {
       const itemRef = this.userDoc('items', itemId, 'รหัสสินค้า/บริการ');
@@ -230,10 +232,20 @@ export class FirestoreAdapter implements StorageAdapter {
         throw new Error(`ไม่พบรหัสสินค้า ${itemId} บน Cloud Firestore`);
       }
       const item = itemSnap.data() as Item;
-      const plan = planStockAdjustment(item, direction, qty, date, [], note);
+      const plan = planStockAdjustment(
+        item,
+        direction,
+        qty,
+        date,
+        [],
+        note,
+        [],
+        purchaseExpense,
+      );
+      const nonce = randomNonce();
       const uniqueMove: StockLedgerEntry = stripUndefined({
         ...plan.stockMove,
-        move_id: `STK-ADJ-${randomNonce()}`,
+        move_id: `STK-ADJ-${nonce}`,
       });
       const updatedItem = stripUndefined(plan.updatedItem);
       transaction.set(itemRef, updatedItem);
@@ -241,6 +253,22 @@ export class FirestoreAdapter implements StorageAdapter {
         this.userDoc('stock_ledger', uniqueMove.move_id, 'Move ID'),
         uniqueMove,
       );
+      if (plan.ledgerEntry) {
+        const uniqueLedgerEntry: LedgerEntry = stripUndefined({
+          ...plan.ledgerEntry,
+          entry_id: `LED-STK-${nonce}`,
+          doc_ref: purchaseExpense?.taxInvoiceNo?.trim() || uniqueMove.move_id,
+        });
+        transaction.set(
+          this.userDoc('ledger', uniqueLedgerEntry.entry_id, 'รหัสรายการบัญชี'),
+          uniqueLedgerEntry,
+        );
+        return {
+          updatedItem,
+          stockMove: uniqueMove,
+          ledgerEntry: uniqueLedgerEntry,
+        };
+      }
       return { updatedItem, stockMove: uniqueMove };
     });
   }

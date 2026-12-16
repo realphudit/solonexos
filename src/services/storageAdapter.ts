@@ -8,6 +8,7 @@ import type {
   RecordPaymentInput,
   RecordPaymentPlan,
   StockAdjustmentPlan,
+  StockPurchaseExpenseInput,
   SubmissionPlan,
 } from '../domain/documentLifecycle';
 import type {
@@ -33,6 +34,7 @@ export interface StorageAdapter {
     qty: number,
     date: string,
     note: string,
+    purchaseExpense?: StockPurchaseExpenseInput,
   ): Promise<StockAdjustmentPlan>;
   saveDraftDocument(doc: BusinessDocument): Promise<BusinessDocument>;
   deleteDraftDocument(docId: string): Promise<void>;

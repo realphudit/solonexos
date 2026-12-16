@@ -435,5 +435,88 @@ describe.runIf(Boolean(EMULATOR_HOST))(
         }),
       );
     });
+
+    it('commits stock intake + purchase expense/VAT atomically for owner, and enforces RBAC on org staff', async () => {
+      const uid = 'owner-stk-exp';
+      const orgId = 'org-stk-exp';
+      const staffUid = 'staff-stk-exp';
+      const caseB = createCaseBSeed();
+      const itemSku = caseB.items.find((i) => i.item_id === 'SKU-02')!;
+
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const adminDb = ctx.firestore();
+        await setDoc(doc(adminDb, 'users', uid, 'items', itemSku.item_id), itemSku);
+        await setDoc(doc(adminDb, 'orgs', orgId), { ownerUid: 'owner-org' });
+        await setDoc(doc(adminDb, 'orgs', orgId, 'members', staffUid), {
+          role: 'staff',
+        });
+        await setDoc(
+          doc(adminDb, 'orgs', orgId, 'items', itemSku.item_id),
+          itemSku,
+        );
+      });
+
+      const ownerDb = testEnv.authenticatedContext(uid).firestore();
+      const ownerAdapter = new FirestoreAdapter(
+        ownerDb as unknown as Firestore,
+        uid,
+      );
+
+      const plan = await ownerAdapter.adjustStock(
+        itemSku.item_id,
+        'IN',
+        25,
+        '2027-02-12',
+        'รับเข้าจากโรงงาน + บิลภาษีซื้อ',
+        {
+          amount: 2000,
+          vatAmount: 140,
+          taxInvoiceNo: 'TIV-STK-001',
+          vendorName: 'บจก. ซัพพลายเออร์',
+          vendorTaxId: '0105560000999',
+        },
+      );
+
+      expect(plan.updatedItem.current_stock).toBe(itemSku.current_stock + 25);
+      expect(plan.ledgerEntry).toBeDefined();
+      expect(plan.ledgerEntry?.amount).toBe(2000);
+      expect(plan.ledgerEntry?.vat_amount).toBe(140);
+
+      const savedLedger = await getDoc(
+        doc(ownerDb, 'users', uid, 'ledger', plan.ledgerEntry!.entry_id),
+      );
+      expect(savedLedger.exists()).toBe(true);
+      expect(savedLedger.data()?.type).toBe('EXPENSE');
+
+      // Org staff can adjust stock alone, but firestore.rules blocks writing EXPENSE ledger entries directly
+      const staffDb = testEnv.authenticatedContext(staffUid).firestore();
+      const staffAdapter = new FirestoreAdapter(
+        staffDb as unknown as Firestore,
+        staffUid,
+        orgId,
+      );
+
+      const staffStockOnly = await staffAdapter.adjustStock(
+        itemSku.item_id,
+        'IN',
+        5,
+        '2027-02-12',
+        'เติมสต็อกหน้าร้าน',
+      );
+      expect(staffStockOnly.updatedItem.current_stock).toBe(
+        itemSku.current_stock + 5,
+      );
+
+      await expect(
+        staffAdapter.adjustStock(
+          itemSku.item_id,
+          'IN',
+          5,
+          '2027-02-12',
+          'ลองลงรายจ่ายด้วย staff',
+          { amount: 500 },
+        ),
+      ).rejects.toThrow();
+    });
   },
 );
