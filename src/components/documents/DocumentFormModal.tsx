@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { AlertCircle, Plus, Trash2, X } from 'lucide-react';
+import { AlertCircle, Lock, Plus, Trash2, X, Zap } from 'lucide-react';
 import { getTodayYmd } from '../../domain/calculations';
 import {
   addDaysYmd,
   assertSafeDocId,
   generateNextId,
   recalculateDocumentTotals,
+  type CashSaleInput,
 } from '../../domain/documentLifecycle';
 import { formatThb } from '../../domain/formatters';
 import { toThaiBahtText } from '../../domain/thaiBahtText';
@@ -29,6 +30,7 @@ interface DocumentFormModalProps {
   settings: ShopSettings;
   onClose: () => void;
   onSave: (doc: BusinessDocument) => Promise<boolean>;
+  onCashSale?: (doc: BusinessDocument, input: CashSaleInput) => Promise<boolean>;
 }
 
 export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
@@ -41,6 +43,7 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
   settings,
   onClose,
   onSave,
+  onCashSale,
 }) => {
   const isEditing = Boolean(initialDoc);
   const isRetail = settings.businessMode === 'retail';
@@ -78,6 +81,10 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
   );
   const [adSpend, setAdSpend] = useState<number>(initialDoc?.ad_spend ?? 0);
   const [notes, setNotes] = useState<string>(initialDoc?.notes ?? '');
+  const [internalNotes, setInternalNotes] = useState<string>(
+    initialDoc?.internal_notes ?? '',
+  );
+  const [cashMethod, setCashMethod] = useState<string>('เงินสด');
   const [lines, setLines] = useState<DocumentLineItem[]>(() => {
     if (initialDoc && initialDoc.items.length > 0) return initialDoc.items;
     const first = items[0];
@@ -119,6 +126,7 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
       paid_date: '',
       stock_deducted: false,
       notes: notes.trim(),
+      internal_notes: internalNotes.trim() || undefined,
     };
     return recalculateDocumentTotals(
       initialDoc?.source_qt_id
@@ -141,6 +149,7 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
     shippingCost,
     adSpend,
     notes,
+    internalNotes,
   ]);
 
   const handleDocTypeChange = (nextType: DocType) => {
@@ -197,27 +206,51 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
     ]);
   };
 
+  const buildValidatedDoc = (): BusinessDocument => {
+    const safeId = assertSafeDocId(previewDoc.doc_id, 'เลขที่เอกสาร');
+    if (!isEditing && existingDocIds.includes(safeId)) {
+      throw new Error(`เลขที่เอกสาร ${safeId} มีอยู่แล้ว กรุณาเปลี่ยนเลขใหม่`);
+    }
+    if (!previewDoc.customer_id) {
+      throw new Error('กรุณาเลือกลูกค้าก่อนบันทึกเอกสาร');
+    }
+    if (previewDoc.items.length === 0 || previewDoc.gross_amount <= 0) {
+      throw new Error('กรุณาเพิ่มรายการสินค้า/บริการและมียอดรวมมากกว่า 0 บาท');
+    }
+    return { ...previewDoc, doc_id: safeId };
+  };
+
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     try {
-      const safeId = assertSafeDocId(previewDoc.doc_id, 'เลขที่เอกสาร');
-      if (!isEditing && existingDocIds.includes(safeId)) {
-        throw new Error(`เลขที่เอกสาร ${safeId} มีอยู่แล้ว กรุณาเปลี่ยนเลขใหม่`);
-      }
-      if (!previewDoc.customer_id) {
-        throw new Error('กรุณาเลือกลูกค้าก่อนบันทึกเอกสาร');
-      }
-      if (previewDoc.items.length === 0 || previewDoc.gross_amount <= 0) {
-        throw new Error('กรุณาเพิ่มรายการสินค้า/บริการและมียอดรวมมากกว่า 0 บาท');
-      }
-
+      const validDoc = buildValidatedDoc();
       setSubmitting(true);
-      const ok = await onSave({ ...previewDoc, doc_id: safeId });
+      const ok = await onSave(validDoc);
       if (ok) onClose();
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : 'ข้อมูลเอกสารไม่ถูกต้อง',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCashSale = async () => {
+    if (!onCashSale || submitting) return;
+    setFormError(null);
+    try {
+      const validDoc = buildValidatedDoc();
+      setSubmitting(true);
+      const ok = await onCashSale(validDoc, {
+        date: validDoc.date || defaultDate,
+        method: cashMethod,
+      });
+      if (ok) onClose();
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกขายสดได้',
       );
     } finally {
       setSubmitting(false);
@@ -506,17 +539,31 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
-              หมายเหตุ
-            </label>
-            <input
-              type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="เงื่อนไขการชำระเงินหรือบันทึกเพิ่มเติม"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                หมายเหตุถึงลูกค้า (แสดงบน PDF)
+              </label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="เงื่อนไขการชำระเงินหรือบันทึกสำหรับลูกค้า"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="flex items-center gap-1 text-xs font-semibold text-amber-800 mb-1">
+                <Lock className="w-3.5 h-3.5" /> โน้ตภายในบริษัท (ไม่แสดงบน PDF)
+              </label>
+              <input
+                type="text"
+                value={internalNotes}
+                onChange={(e) => setInternalNotes(e.target.value)}
+                placeholder="บันทึกกันลืมภายในทีม เช่น แหล่งลูกค้า / ต้นทุนแฝง"
+                className="w-full rounded-lg border border-amber-300 bg-amber-50/40 px-3 py-2 text-slate-800"
+              />
+            </div>
           </div>
 
           <div className="p-4 rounded-xl bg-slate-100 flex flex-wrap items-center justify-between gap-3">
@@ -526,7 +573,9 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
                 {toThaiBahtText(previewDoc.grand_total ?? previewDoc.gross_amount)}
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5">
-                เอกสารใหม่จะบันทึกเป็น <strong>Draft</strong> (ยังไม่นับรายได้และยังไม่ตัดสต็อกจนกว่าจะกด Submit)
+                {docType === 'INV' && onCashSale
+                  ? 'เลือก "บันทึกฉบับร่าง" หรือกด "ขายสด" เพื่อ Submit ตัดสต็อก และรับเงินทันทีในคลิกเดียว'
+                  : 'เอกสารใหม่จะบันทึกเป็น Draft (ยังไม่นับรายได้และยังไม่ตัดสต็อกจนกว่าจะกด Submit)'}
               </div>
             </div>
             <div className="text-right space-y-0.5">
@@ -547,22 +596,50 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
             <button
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
+              className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               ยกเลิก
             </button>
             <button
               type="submit"
               disabled={submitting || missingPrerequisites || previewDoc.items.length === 0}
-              className="px-5 py-2 rounded-lg bg-brand-emerald text-white font-semibold hover:bg-emerald-700 disabled:opacity-50"
+              className={`px-4 py-2 rounded-lg font-semibold disabled:opacity-50 ${
+                docType === 'INV' && onCashSale
+                  ? 'border border-brand-navy text-brand-navy hover:bg-slate-50'
+                  : 'bg-brand-emerald text-white hover:bg-emerald-700'
+              }`}
             >
               {submitting ? 'กำลังบันทึก...' : 'บันทึกฉบับร่าง (Draft)'}
             </button>
+            {docType === 'INV' && onCashSale && (
+              <div className="flex flex-wrap items-center gap-2 pl-2 border-l border-slate-200">
+                <select
+                  aria-label="ช่องทางรับเงินขายสด"
+                  disabled={submitting}
+                  value={cashMethod}
+                  onChange={(e) => setCashMethod(e.target.value)}
+                  className="rounded-lg border border-emerald-300 bg-emerald-50/50 px-2.5 py-2 text-xs font-semibold text-emerald-950"
+                >
+                  <option value="เงินสด">เงินสด</option>
+                  <option value="โอนบัญชี / PromptPay">โอนบัญชี / PromptPay</option>
+                  <option value="เช็ค / บัตรเครดิต">เช็ค / บัตรเครดิต</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={submitting || missingPrerequisites || previewDoc.items.length === 0}
+                  onClick={() => void handleCashSale()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-emerald text-white font-semibold hover:bg-emerald-700 shadow-sm disabled:opacity-50"
+                >
+                  <Zap className="w-4 h-4" />
+                  {submitting ? 'กำลังบันทึก...' : 'ขายสด (Submit & รับเงินทันที)'}
+                </button>
+              </div>
+            )}
           </div>
         </form>
       </div>

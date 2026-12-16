@@ -4,12 +4,15 @@ import {
   CheckCircle2,
   FileMinus2,
   FilePlus2,
+  Lock,
   Pencil,
   Printer,
+  Search,
   Send,
   Trash2,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
 import {
@@ -18,6 +21,7 @@ import {
   round2,
 } from '../domain/calculations';
 import { formatThaiDate, formatThb } from '../domain/formatters';
+import { filterDocuments } from '../domain/searchFilters';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { DocumentFormModal } from '../components/documents/DocumentFormModal';
@@ -25,6 +29,7 @@ import type { BusinessDocument, DocType } from '../types/solonexos';
 
 type PendingAction =
   | { type: 'submit'; doc: BusinessDocument }
+  | { type: 'cashSale'; doc: BusinessDocument }
   | { type: 'cancel'; doc: BusinessDocument }
   | { type: 'deleteDraft'; doc: BusinessDocument }
   | null;
@@ -37,6 +42,7 @@ export const DocumentsPage: React.FC = () => {
     saveDraftDocument,
     deleteDraftDocument,
     submitDocument,
+    cashSaleDocument,
     recordPayment,
     issueCreditNote,
     cancelDocument,
@@ -45,6 +51,9 @@ export const DocumentsPage: React.FC = () => {
   } = useSoloNex();
 
   const [filterTab, setFilterTab] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
   const [modalOpen, setModalOpen] = useState(false);
   const [defaultDocType, setDefaultDocType] = useState<DocType>('INV');
   const [editingDoc, setEditingDoc] = useState<BusinessDocument | null>(null);
@@ -75,17 +84,15 @@ export const DocumentsPage: React.FC = () => {
     (a, b) => b.date.localeCompare(a.date) || b.doc_id.localeCompare(a.doc_id),
   );
 
-  const filtered = sortedDocuments.filter((doc) => {
-    if (filterTab === 'QT') return doc.doc_type === 'QT';
-    if (filterTab === 'INV') return doc.doc_type === 'INV';
-    if (filterTab === 'CN') return doc.doc_type === 'CN';
-    if (filterTab === 'Draft') return doc.status === 'Draft';
-    if (filterTab === 'Submitted') return doc.status === 'Submitted';
-    if (filterTab === 'Partial') return doc.status === 'Partial';
-    if (filterTab === 'Paid') return doc.status === 'Paid';
-    if (filterTab === 'Cancelled') return doc.status === 'Cancelled';
-    return true;
+  const filtered = filterDocuments(sortedDocuments, {
+    tab: filterTab,
+    searchQuery,
+    dateFrom,
+    dateTo,
   });
+  const hasActiveSearchOrDate = Boolean(
+    searchQuery.trim() || dateFrom || dateTo,
+  );
 
   const openCreateModal = (type: DocType) => {
     setEditingDoc(null);
@@ -150,6 +157,11 @@ export const DocumentsPage: React.FC = () => {
     try {
       if (pendingAction.type === 'submit') {
         await submitDocument(pendingAction.doc.doc_id);
+      } else if (pendingAction.type === 'cashSale') {
+        await cashSaleDocument(pendingAction.doc, {
+          date: effectiveToday,
+          method: 'เงินสด / โอนบัญชี',
+        });
       } else if (pendingAction.type === 'cancel') {
         await cancelDocument(pendingAction.doc.doc_id);
       } else if (pendingAction.type === 'deleteDraft') {
@@ -172,6 +184,16 @@ export const DocumentsPage: React.FC = () => {
             ? `เปลี่ยนสถานะใบเสนอราคา ${doc.doc_id} เป็น Submitted (พร้อมส่งลูกค้า — ยังไม่นับรายได้และยังไม่ตัดสต็อก)`
             : `ยืนยันเอกสาร ${doc.doc_id} ยอด ฿${formatThb(doc.gross_amount)}?\n• ระบบจะตั้งลูกหนี้ค้างรับ/ลงบัญชีรายรับ และตัดสต็อกสินค้า (ถ้ามี) ทันที\n• หลัง Submit แล้วจะไม่สามารถแก้ไขตัวเลขในฉบับนี้ได้`,
         confirmLabel: 'ยืนยัน Submit',
+        variant: 'primary' as const,
+      };
+    }
+    if (pendingAction.type === 'cashSale') {
+      return {
+        title: `ยืนยันขายสด ${doc.doc_id} (Submit & รับเงินทันที)`,
+        message:
+          `ยืนยันขายสดเอกสาร ${doc.doc_id} ยอดรวม ฿${formatThb(doc.gross_amount)}?\n` +
+          '• ระบบจะ Submit เอกสาร ตัดสต็อกสินค้า (ถ้ามี) และบันทึกรับชำระเงินครบ 100% ทันที',
+        confirmLabel: 'ยืนยันขายสด (Paid)',
         variant: 'primary' as const,
       };
     }
@@ -285,6 +307,65 @@ export const DocumentsPage: React.FC = () => {
         ))}
       </div>
 
+      {/* Search & Date Range Filter Bar */}
+      <div className="flex flex-wrap items-center gap-2 bg-white p-2.5 rounded-xl border border-slate-200 shadow-sm text-xs">
+        <div className="relative flex-1 min-w-[210px]">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="ค้นหาเลขที่เอกสาร, ชื่อลูกค้า, รายการสินค้า, หมายเหตุ, โน้ตภายใน..."
+            className="w-full rounded-lg border border-slate-300 pl-8 pr-8 py-1.5"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+              aria-label="ล้างคำค้นหา"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span className="text-slate-500">วันที่:</span>
+          <input
+            type="date"
+            aria-label="วันที่เริ่มต้น"
+            value={dateFrom}
+            onChange={(e) => setDateFrom(e.target.value)}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+          />
+          <span className="text-slate-400">-</span>
+          <input
+            type="date"
+            aria-label="วันที่สิ้นสุด"
+            value={dateTo}
+            onChange={(e) => setDateTo(e.target.value)}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+          />
+        </div>
+        {(hasActiveSearchOrDate || filterTab !== 'ALL') && (
+          <button
+            type="button"
+            onClick={() => {
+              setFilterTab('ALL');
+              setSearchQuery('');
+              setDateFrom('');
+              setDateTo('');
+            }}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100 font-semibold"
+          >
+            ล้างตัวกรอง
+          </button>
+        )}
+        <span className="ml-auto text-[11px] font-semibold text-slate-500">
+          แสดง {filtered.length} / {sortedDocuments.length} รายการ
+        </span>
+      </div>
+
       {/* Documents Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
         <table className="w-full text-xs">
@@ -301,171 +382,196 @@ export const DocumentsPage: React.FC = () => {
             </tr>
           </thead>
           <tbody>
-            {filtered.map((doc) => {
-              const prog = getDocumentPaymentProgress(doc);
-              return (
-                <tr key={doc.doc_id} className="border-b border-slate-100 hover:bg-slate-50/70">
-                  <td className="p-3 font-mono font-bold text-brand-navy whitespace-nowrap">
-                    <div>{doc.doc_id}</div>
-                    {doc.source_inv_id && (
-                      <div className="text-[10px] font-normal text-rose-600">
-                        อ้างอิง: {doc.source_inv_id}
-                      </div>
-                    )}
-                  </td>
-                  <td className="p-3 text-center">
-                    <span
-                      className={`px-2 py-0.5 rounded font-bold text-[11px] ${
-                        doc.doc_type === 'QT'
-                          ? 'bg-purple-100 text-purple-800'
-                          : doc.doc_type === 'CN'
-                            ? 'bg-rose-100 text-rose-800'
-                            : 'bg-sky-100 text-sky-800'
-                      }`}
-                    >
-                      {doc.doc_type}
-                    </span>
-                  </td>
-                  <td className="p-3 whitespace-nowrap text-slate-600">
-                    <div>{formatThaiDate(doc.date)}</div>
-                    <div className="text-[11px] text-slate-400">
-                      ครบกำหนด {formatThaiDate(doc.due_date)}
-                    </div>
-                  </td>
-                  <td className="p-3">
-                    <div className="font-semibold text-slate-900">
-                      {doc.customer_name}
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      {doc.items.map((l) => `${l.item_name} (x${l.qty})`).join(', ')}
-                    </div>
-                  </td>
-                  <td className="p-3 text-right font-semibold whitespace-nowrap">
-                    <div>
-                      {doc.doc_type === 'CN' ? '-' : ''}฿{formatThb(doc.gross_amount)}
-                    </div>
-                    {(doc.vat_amount ?? 0) > 0 && (
-                      <div className="text-[11px] font-normal text-sky-700">
-                        +VAT ฿{formatThb(doc.vat_amount ?? 0)}
-                      </div>
-                    )}
-                  </td>
-                  <td className="p-3 text-right whitespace-nowrap">
-                    <div className="text-slate-900 font-semibold">
-                      {doc.doc_type === 'CN' ? '-' : ''}฿{formatThb(doc.net_receivable)}
-                    </div>
-                    {doc.wht_amount > 0 && (
-                      <div className="text-[11px] text-amber-700">
-                        WHT -฿{formatThb(doc.wht_amount, 0)}
-                      </div>
-                    )}
-                  </td>
-                  <td className="p-3 text-center whitespace-nowrap">
-                    <StatusBadge status={doc.status} />
-                    {doc.status === 'Partial' && (
-                      <div className="text-[10px] text-sky-700 mt-1">
-                        รับแล้ว ฿{formatThb(prog.paidGross, 0)} / ค้าง ฿
-                        {formatThb(prog.remainingGross, 0)}
-                      </div>
-                    )}
-                  </td>
-                  <td className="p-3 text-right whitespace-nowrap space-x-1">
-                    {doc.status === 'Draft' && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={mutating}
-                          onClick={() => {
-                            setEditingDoc(doc);
-                            setDefaultDocType(doc.doc_type);
-                            setModalOpen(true);
-                          }}
-                          className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100"
-                          title="แก้ไขฉบับร่าง"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mutating}
-                          onClick={() => setPendingAction({ type: 'deleteDraft', doc })}
-                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50"
-                          title="ลบฉบับร่าง"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mutating}
-                          onClick={() => setPendingAction({ type: 'submit', doc })}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-navy text-white font-semibold hover:bg-brand-navy-dark disabled:opacity-50"
-                          title="ยืนยันเอกสาร (Submit)"
-                        >
-                          <Send className="w-3 h-3" /> Submit
-                        </button>
-                      </>
-                    )}
-                    {doc.doc_type === 'QT' && doc.status !== 'Cancelled' && (
-                      <button
-                        type="button"
-                        disabled={mutating}
-                        onClick={() => void convertQtToInv(doc)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-600 text-white font-semibold hover:bg-purple-700 disabled:opacity-50"
-                        title="แปลงใบเสนอราคาเป็นใบแจ้งหนี้ใน 1 คลิก"
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={8} className="p-8 text-center text-slate-400">
+                  ไม่พบเอกสารที่ตรงกับเงื่อนไขการค้นหา
+                </td>
+              </tr>
+            ) : (
+              filtered.map((doc) => {
+                const prog = getDocumentPaymentProgress(doc);
+                return (
+                  <tr key={doc.doc_id} className="border-b border-slate-100 hover:bg-slate-50/70">
+                    <td className="p-3 font-mono font-bold text-brand-navy whitespace-nowrap">
+                      <div>{doc.doc_id}</div>
+                      {doc.source_inv_id && (
+                        <div className="text-[10px] font-normal text-rose-600">
+                          อ้างอิง: {doc.source_inv_id}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3 text-center">
+                      <span
+                        className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                          doc.doc_type === 'QT'
+                            ? 'bg-purple-100 text-purple-800'
+                            : doc.doc_type === 'CN'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-sky-100 text-sky-800'
+                        }`}
                       >
-                        <ArrowRightLeft className="w-3 h-3" /> 1-Click QT→INV
-                      </button>
-                    )}
-                    {doc.doc_type === 'INV' &&
-                      (doc.status === 'Submitted' || doc.status === 'Partial') && (
+                        {doc.doc_type}
+                      </span>
+                    </td>
+                    <td className="p-3 whitespace-nowrap text-slate-600">
+                      <div>{formatThaiDate(doc.date)}</div>
+                      <div className="text-[11px] text-slate-400">
+                        ครบกำหนด {formatThaiDate(doc.due_date)}
+                      </div>
+                    </td>
+                    <td className="p-3">
+                      <div className="font-semibold text-slate-900">
+                        {doc.customer_name}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {doc.items.map((l) => `${l.item_name} (x${l.qty})`).join(', ')}
+                      </div>
+                      {doc.internal_notes && (
+                        <div className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] text-amber-900">
+                          <Lock className="w-2.5 h-2.5 shrink-0" />
+                          <span>โน้ตภายใน: {doc.internal_notes}</span>
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3 text-right font-semibold whitespace-nowrap">
+                      <div>
+                        {doc.doc_type === 'CN' ? '-' : ''}฿{formatThb(doc.gross_amount)}
+                      </div>
+                      {(doc.vat_amount ?? 0) > 0 && (
+                        <div className="text-[11px] font-normal text-sky-700">
+                          +VAT ฿{formatThb(doc.vat_amount ?? 0)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3 text-right whitespace-nowrap">
+                      <div className="text-slate-900 font-semibold">
+                        {doc.doc_type === 'CN' ? '-' : ''}฿{formatThb(doc.net_receivable)}
+                      </div>
+                      {doc.wht_amount > 0 && (
+                        <div className="text-[11px] text-amber-700">
+                          WHT -฿{formatThb(doc.wht_amount, 0)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3 text-center whitespace-nowrap">
+                      <StatusBadge status={doc.status} />
+                      {doc.status === 'Partial' && (
+                        <div className="text-[10px] text-sky-700 mt-1">
+                          รับแล้ว ฿{formatThb(prog.paidGross, 0)} / ค้าง ฿
+                          {formatThb(prog.remainingGross, 0)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3 text-right whitespace-nowrap space-x-1">
+                      {doc.status === 'Draft' && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={mutating}
+                            onClick={() => {
+                              setEditingDoc(doc);
+                              setDefaultDocType(doc.doc_type);
+                              setModalOpen(true);
+                            }}
+                            className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100"
+                            title="แก้ไขฉบับร่าง"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={mutating}
+                            onClick={() => setPendingAction({ type: 'deleteDraft', doc })}
+                            className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50"
+                            title="ลบฉบับร่าง"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={mutating}
+                            onClick={() => setPendingAction({ type: 'submit', doc })}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-navy text-white font-semibold hover:bg-brand-navy-dark disabled:opacity-50"
+                            title="ยืนยันเอกสาร (Submit)"
+                          >
+                            <Send className="w-3 h-3" /> Submit
+                          </button>
+                          {doc.doc_type === 'INV' && (
+                            <button
+                              type="button"
+                              disabled={mutating}
+                              onClick={() => setPendingAction({ type: 'cashSale', doc })}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-emerald text-white font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                              title="Submit ตัดสต็อก และรับเงินครบ 100% ในคลิกเดียว"
+                            >
+                              <Zap className="w-3 h-3" /> ขายสด
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {doc.doc_type === 'QT' && doc.status !== 'Cancelled' && (
                         <button
                           type="button"
                           disabled={mutating}
-                          onClick={() => openPaymentModal(doc)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-emerald text-white font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                          onClick={() => void convertQtToInv(doc)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-600 text-white font-semibold hover:bg-purple-700 disabled:opacity-50"
+                          title="แปลงใบเสนอราคาเป็นใบแจ้งหนี้ใน 1 คลิก"
                         >
-                          <CheckCircle2 className="w-3 h-3" /> รับชำระ
+                          <ArrowRightLeft className="w-3 h-3" /> 1-Click QT→INV
                         </button>
                       )}
-                    {doc.doc_type === 'INV' &&
-                      (doc.status === 'Submitted' ||
-                        doc.status === 'Partial' ||
-                        doc.status === 'Paid') && (
+                      {doc.doc_type === 'INV' &&
+                        (doc.status === 'Submitted' || doc.status === 'Partial') && (
+                          <button
+                            type="button"
+                            disabled={mutating}
+                            onClick={() => openPaymentModal(doc)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-emerald text-white font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3 h-3" /> รับชำระ
+                          </button>
+                        )}
+                      {doc.doc_type === 'INV' &&
+                        (doc.status === 'Submitted' ||
+                          doc.status === 'Partial' ||
+                          doc.status === 'Paid') && (
+                          <button
+                            type="button"
+                            disabled={mutating}
+                            onClick={() => openCreditNoteModal(doc)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 font-semibold disabled:opacity-50"
+                            title="ออกใบลดหนี้ (CN)"
+                          >
+                            <FileMinus2 className="w-3 h-3" /> CN
+                          </button>
+                        )}
+                      {doc.status !== 'Cancelled' && (
+                        <button
+                          type="button"
+                          onClick={() => triggerPrint(doc)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 font-semibold"
+                          title="พิมพ์ / บันทึกเป็น PDF A4"
+                        >
+                          <Printer className="w-3 h-3" /> PDF
+                        </button>
+                      )}
+                      {doc.status !== 'Cancelled' && doc.doc_type !== 'CN' && (
                         <button
                           type="button"
                           disabled={mutating}
-                          onClick={() => openCreditNoteModal(doc)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 font-semibold disabled:opacity-50"
-                          title="ออกใบลดหนี้ (CN)"
+                          onClick={() => setPendingAction({ type: 'cancel', doc })}
+                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                          title="ยกเลิกเอกสาร (คืนสต็อกอัตโนมัติถ้าตัดแล้ว)"
                         >
-                          <FileMinus2 className="w-3 h-3" /> CN
+                          <XCircle className="w-3.5 h-3.5" />
                         </button>
                       )}
-                    {doc.status !== 'Cancelled' && (
-                      <button
-                        type="button"
-                        onClick={() => triggerPrint(doc)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 font-semibold"
-                        title="พิมพ์ / บันทึกเป็น PDF A4"
-                      >
-                        <Printer className="w-3 h-3" /> PDF
-                      </button>
-                    )}
-                    {doc.status !== 'Cancelled' && doc.doc_type !== 'CN' && (
-                      <button
-                        type="button"
-                        disabled={mutating}
-                        onClick={() => setPendingAction({ type: 'cancel', doc })}
-                        className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-50"
-                        title="ยกเลิกเอกสาร (คืนสต็อกอัตโนมัติถ้าตัดแล้ว)"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
           </tbody>
         </table>
       </div>
@@ -481,6 +587,7 @@ export const DocumentsPage: React.FC = () => {
           settings={dataset.settings}
           onClose={() => setModalOpen(false)}
           onSave={saveDraftDocument}
+          onCashSale={cashSaleDocument}
         />
       )}
 

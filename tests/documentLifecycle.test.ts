@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createCaseASeed, createCaseBSeed } from '../src/seed';
 import { calculateDashboardMetrics } from '../src/domain/calculations';
@@ -6,6 +8,7 @@ import {
   convertQuotationToInvoice,
   getDocumentPaymentProgress,
   mergeImportedItems,
+  planCashSale,
   planCreditNote,
   planDocumentCancellation,
   planDocumentSubmission,
@@ -349,5 +352,112 @@ describe('Document Lifecycle, 1-Click QT->INV & Oversell Guard', () => {
         restockItems: false,
       }),
     ).toThrow(/ยอดใบลดหนี้/);
+  });
+
+  it('supports 1-click Cash Sale (planCashSale) atomically with Oversell Guard and preserves internal_notes only off PDF', () => {
+    const caseB = createCaseBSeed();
+    const sku04Before = caseB.items.find((i) => i.item_id === 'SKU-04')!;
+
+    const qtDoc: BusinessDocument = recalculateDocumentTotals({
+      doc_id: 'QT-B2701-90',
+      doc_type: 'QT',
+      date: '2027-01-31',
+      due_date: '2027-02-07',
+      customer_id: 'CUST-B03',
+      customer_name: 'ลูกค้าปลีก LINE OA (@isancraft)',
+      items: [
+        {
+          item_id: 'SKU-04',
+          item_name: sku04Before.name,
+          qty: 3,
+          unit_price: sku04Before.selling_price,
+          cost_price: sku04Before.cost_price,
+          line_total: sku04Before.selling_price * 3,
+        },
+      ],
+      wht_rate: 0,
+      gp_fee: 0,
+      shipping_cost: 0,
+      ad_spend: 0,
+      status: 'Submitted',
+      paid_date: '',
+      stock_deducted: false,
+      notes: 'ส่งด่วน',
+      internal_notes: 'ต้นทุนแพ็กพิเศษ 25 บาท ห้ามพิมพ์ให้ลูกค้า',
+    });
+
+    const convertedDraftInv = convertQuotationToInvoice(
+      qtDoc,
+      'ORD-B2701-90',
+      '2027-01-31',
+    );
+    expect(convertedDraftInv.internal_notes).toBe(
+      'ต้นทุนแพ็กพิเศษ 25 บาท ห้ามพิมพ์ให้ลูกค้า',
+    );
+
+    const cashPlan = planCashSale(
+      convertedDraftInv,
+      caseB.items,
+      caseB.stockLedger.map((m) => m.move_id),
+      caseB.ledger.map((l) => l.entry_id),
+      {
+        date: '2027-01-31',
+        method: 'เงินสด',
+        note: 'หน้าร้าน',
+      },
+    );
+
+    expect(cashPlan.updatedDoc.status).toBe('Paid');
+    expect(cashPlan.updatedDoc.paid_date).toBe('2027-01-31');
+    expect(cashPlan.updatedDoc.stock_deducted).toBe(true);
+    expect(cashPlan.updatedDoc.internal_notes).toBe(
+      'ต้นทุนแพ็กพิเศษ 25 บาท ห้ามพิมพ์ให้ลูกค้า',
+    );
+    expect(cashPlan.updatedDoc.payments).toHaveLength(1);
+    expect(cashPlan.updatedDoc.payments![0].method).toBe('เงินสด');
+    expect(getDocumentPaymentProgress(cashPlan.updatedDoc).remainingGross).toBe(0);
+
+    expect(cashPlan.updatedItems[0].current_stock).toBe(
+      sku04Before.current_stock - 3,
+    );
+    expect(cashPlan.stockMoves).toHaveLength(1);
+    expect(cashPlan.stockMoves[0].direction).toBe('OUT');
+    expect(cashPlan.stockMoves[0].qty_change).toBe(-3);
+    expect(cashPlan.ledgerEntry.status).toBe('Paid');
+    expect(cashPlan.ledgerEntry.amount).toBe(convertedDraftInv.gross_amount);
+
+    // Oversell Guard must reject excessive cash sale
+    const oversellDraft: BusinessDocument = recalculateDocumentTotals({
+      ...convertedDraftInv,
+      items: [
+        {
+          ...convertedDraftInv.items[0],
+          qty: sku04Before.current_stock + 10,
+          line_total:
+            sku04Before.selling_price * (sku04Before.current_stock + 10),
+        },
+      ],
+    });
+    expect(() =>
+      planCashSale(oversellDraft, caseB.items, [], [], {
+        date: '2027-01-31',
+        method: 'เงินสด',
+      }),
+    ).toThrow(/สต็อกไม่พอ/);
+
+    // Reject QT directly passed to planCashSale
+    expect(() =>
+      planCashSale({ ...qtDoc, status: 'Draft' }, caseB.items, [], [], {
+        date: '2027-01-31',
+        method: 'เงินสด',
+      }),
+    ).toThrow(/เฉพาะใบแจ้งหนี้\/ออเดอร์/);
+
+    // Regression guard: PrintDocumentView must NEVER render internal_notes
+    const printViewSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/documents/PrintDocumentView.tsx'),
+      'utf8',
+    );
+    expect(printViewSource).not.toContain('internal_notes');
   });
 });

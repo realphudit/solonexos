@@ -25,6 +25,7 @@ import {
   assertSafeDocId,
   convertQuotationToInvoice,
   generateNextId,
+  type CashSaleInput,
   type IssueCreditNoteInput,
   type RecordPaymentInput,
 } from '../domain/documentLifecycle';
@@ -132,6 +133,10 @@ interface SoloNexContextValue {
   saveDraftDocument: (doc: BusinessDocument) => Promise<boolean>;
   deleteDraftDocument: (docId: string) => Promise<boolean>;
   submitDocument: (docId: string) => Promise<boolean>;
+  cashSaleDocument: (
+    doc: BusinessDocument,
+    input: CashSaleInput,
+  ) => Promise<boolean>;
   markDocumentPaid: (docId: string, paidDate?: string) => Promise<boolean>;
   recordPayment: (
     docId: string,
@@ -797,6 +802,34 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     [runMutation],
   );
 
+  const cashSaleDocument = useCallback(
+    async (doc: BusinessDocument, input: CashSaleInput): Promise<boolean> => {
+      const plan = await runMutation(
+        (adapter) => {
+          assertPermission(activeRole, 'documents:draft', 'สร้าง/แก้ไขเอกสารขายสด');
+          assertPermission(activeRole, 'documents:submit', 'ยืนยันเอกสารขายสด');
+          assertPermission(activeRole, 'documents:payment', 'รับชำระเงินสดทันที');
+          return adapter.cashSaleDocument(doc, input);
+        },
+        (p, prev) => {
+          const itemUpdates = new Map(
+            p.updatedItems.map((it) => [it.item_id, it]),
+          );
+          return {
+            ...prev,
+            items: prev.items.map((it) => itemUpdates.get(it.item_id) ?? it),
+            documents: upsertById(prev.documents, p.updatedDoc, (x) => x.doc_id, true),
+            ledger: [p.ledgerEntry, ...prev.ledger],
+            stockLedger: [...prev.stockLedger, ...p.stockMoves],
+          };
+        },
+        `ขายสด ${doc.doc_id} (Submit + รับเงินครบแล้ว) สำเร็จ`,
+      );
+      return plan !== null;
+    },
+    [activeRole, runMutation],
+  );
+
   const markDocumentPaid = useCallback(
     async (docId: string, paidDate = getTodayYmd()): Promise<boolean> => {
       const plan = await runMutation(
@@ -1173,6 +1206,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     saveDraftDocument,
     deleteDraftDocument,
     submitDocument,
+    cashSaleDocument,
     markDocumentPaid,
     recordPayment,
     issueCreditNote,

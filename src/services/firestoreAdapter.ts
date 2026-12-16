@@ -14,6 +14,7 @@ import {
 import {
   assertSafeDocId,
   mergeImportedItems,
+  planCashSale,
   planCreditNote,
   planDocumentCancellation,
   planDocumentSubmission,
@@ -22,6 +23,8 @@ import {
   planStockAdjustment,
   stripUndefined,
   type CancelPlan,
+  type CashSaleInput,
+  type CashSalePlan,
   type CreditNotePlan,
   type IssueCreditNoteInput,
   type MarkPaidPlan,
@@ -341,6 +344,80 @@ export class FirestoreAdapter implements StorageAdapter {
           ledgerEntry,
         );
       }
+
+      return { updatedDoc, updatedItems, stockMoves, ledgerEntry };
+    });
+  }
+
+  async cashSaleDocument(
+    docData: BusinessDocument,
+    input: CashSaleInput,
+  ): Promise<CashSalePlan> {
+    const safeId = assertSafeDocId(docData.doc_id, 'เลขที่เอกสาร');
+    const cleanDraft = stripUndefined({
+      ...docData,
+      doc_id: safeId,
+      status: 'Draft' as const,
+    });
+
+    return runTransaction(this.db, async (transaction) => {
+      const docRef = this.userDoc('documents', safeId, 'เลขที่เอกสาร');
+      const distinctItemIds = Array.from(
+        new Set(cleanDraft.items.map((l) => l.item_id)),
+      );
+      const [docSnap, ...itemSnaps] = await Promise.all([
+        transaction.get(docRef),
+        ...distinctItemIds.map((id) =>
+          transaction.get(this.userDoc('items', id, 'รหัสสินค้า/บริการ')),
+        ),
+      ]);
+      if (
+        docSnap.exists() &&
+        (docSnap.data() as BusinessDocument).status !== 'Draft'
+      ) {
+        const currentStatus = (docSnap.data() as BusinessDocument).status;
+        throw new Error(
+          `เอกสาร ${safeId} อยู่ในสถานะ ${currentStatus} ไม่สามารถบันทึกขายสดซ้ำได้`,
+        );
+      }
+
+      const liveItems: Item[] = itemSnaps
+        .filter((s) => s.exists())
+        .map((s) => s.data() as Item);
+
+      const plan = planCashSale(cleanDraft, liveItems, [], [], input);
+      const nonce = randomNonce();
+
+      const updatedDoc = stripUndefined(plan.updatedDoc);
+      const updatedItems = plan.updatedItems.map((it) => stripUndefined(it));
+      const stockMoves = plan.stockMoves.map((move, idx) =>
+        stripUndefined({
+          ...move,
+          move_id: `STK-${safeId}-${nonce}-${idx + 1}`,
+        }),
+      );
+      const ledgerEntry = stripUndefined({
+        ...plan.ledgerEntry,
+        entry_id: `LED-${safeId}-${nonce}`,
+      });
+
+      transaction.set(docRef, updatedDoc);
+      for (const updatedItem of updatedItems) {
+        transaction.set(
+          this.userDoc('items', updatedItem.item_id, 'รหัสสินค้า/บริการ'),
+          updatedItem,
+        );
+      }
+      for (const move of stockMoves) {
+        transaction.set(
+          this.userDoc('stock_ledger', move.move_id, 'Move ID'),
+          move,
+        );
+      }
+      transaction.set(
+        this.userDoc('ledger', ledgerEntry.entry_id, 'รหัสรายการบัญชี'),
+        ledgerEntry,
+      );
 
       return { updatedDoc, updatedItems, stockMoves, ledgerEntry };
     });

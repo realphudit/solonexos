@@ -232,5 +232,110 @@ describe.runIf(Boolean(EMULATOR_HOST))(
         deleteDoc(doc(ownerDb, 'users', uid, 'documents', paidDoc.doc_id)),
       );
     });
+
+    it('allows atomic cashSaleDocument() with internal_notes for both owner (users/{uid}) and org staff (orgs/{orgId}), and rejects non-string internal_notes', async () => {
+      const uid = 'owner-cash';
+      const orgId = 'org-cash';
+      const staffUid = 'staff-cash-1';
+      const caseB = createCaseBSeed();
+      const itemSku = caseB.items.find((i) => i.item_id === 'SKU-04')!;
+
+      // 1. User-scoped owner atomic cash sale
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const adminDb = ctx.firestore();
+        await setDoc(doc(adminDb, 'users', uid, 'items', itemSku.item_id), itemSku);
+      });
+      const ownerDb = testEnv.authenticatedContext(uid).firestore();
+      const ownerAdapter = new FirestoreAdapter(
+        ownerDb as unknown as Firestore,
+        uid,
+      );
+
+      const draftInv = {
+        ...caseB.documents[0],
+        doc_id: 'ORD-CASH-01',
+        doc_type: 'INV' as const,
+        date: '2027-02-05',
+        due_date: '2027-02-05',
+        items: [
+          {
+            item_id: itemSku.item_id,
+            item_name: itemSku.name,
+            qty: 2,
+            unit_price: itemSku.selling_price,
+            cost_price: itemSku.cost_price,
+            line_total: itemSku.selling_price * 2,
+          },
+        ],
+        gross_amount: itemSku.selling_price * 2,
+        wht_rate: 0,
+        wht_amount: 0,
+        net_receivable: itemSku.selling_price * 2,
+        status: 'Draft' as const,
+        paid_date: '',
+        stock_deducted: false,
+        notes: 'ขอบคุณที่อุดหนุน',
+        internal_notes: 'ส่วนลดพิเศษภายในร้าน',
+      };
+
+      const ownerCashPlan = await ownerAdapter.cashSaleDocument(draftInv, {
+        date: '2027-02-05',
+        method: 'เงินสด',
+      });
+      expect(ownerCashPlan.updatedDoc.status).toBe('Paid');
+      expect(ownerCashPlan.updatedDoc.internal_notes).toBe('ส่วนลดพิเศษภายในร้าน');
+      expect(ownerCashPlan.updatedItems[0].current_stock).toBe(
+        itemSku.current_stock - 2,
+      );
+      expect(ownerCashPlan.ledgerEntry.status).toBe('Paid');
+
+      // Firestore rules must reject non-string internal_notes
+      await assertFails(
+        setDoc(doc(ownerDb, 'users', uid, 'documents', 'ORD-BAD-NOTES'), {
+          ...draftInv,
+          doc_id: 'ORD-BAD-NOTES',
+          internal_notes: 12345,
+        }),
+      );
+
+      // 2. Org-scoped staff atomic cash sale
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const adminDb = ctx.firestore();
+        await setDoc(doc(adminDb, 'orgs', orgId), { ownerUid: 'org-owner-cash' });
+        await setDoc(doc(adminDb, 'orgs', orgId, 'members', staffUid), {
+          role: 'staff',
+        });
+        await setDoc(
+          doc(adminDb, 'orgs', orgId, 'items', itemSku.item_id),
+          itemSku,
+        );
+      });
+
+      const staffDb = testEnv.authenticatedContext(staffUid).firestore();
+      const staffAdapter = new FirestoreAdapter(
+        staffDb as unknown as Firestore,
+        staffUid,
+        orgId,
+      );
+      const staffCashPlan = await staffAdapter.cashSaleDocument(
+        {
+          ...draftInv,
+          doc_id: 'ORD-ORG-CASH-01',
+        },
+        {
+          date: '2027-02-05',
+          method: 'โอนบัญชี / PromptPay',
+        },
+      );
+      expect(staffCashPlan.updatedDoc.status).toBe('Paid');
+      expect(staffCashPlan.updatedDoc.internal_notes).toBe('ส่วนลดพิเศษภายในร้าน');
+      expect(staffCashPlan.ledgerEntry.status).toBe('Paid');
+
+      const savedStaffDoc = await getDoc(
+        doc(staffDb, 'orgs', orgId, 'documents', 'ORD-ORG-CASH-01'),
+      );
+      expect(savedStaffDoc.exists()).toBe(true);
+      expect(savedStaffDoc.data()?.status).toBe('Paid');
+    });
   },
 );

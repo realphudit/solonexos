@@ -129,6 +129,7 @@ export interface BusinessDocument {
   paid_date: string;
   stock_deducted: boolean;
   notes?: string;
+  internal_notes?: string;
   source_qt_id?: string;
   source_inv_id?: string;
   payments?: PaymentRecord[];

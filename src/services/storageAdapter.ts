@@ -1,5 +1,7 @@
 import type {
   CancelPlan,
+  CashSaleInput,
+  CashSalePlan,
   CreditNotePlan,
   IssueCreditNoteInput,
   MarkPaidPlan,
@@ -35,6 +37,10 @@ export interface StorageAdapter {
   saveDraftDocument(doc: BusinessDocument): Promise<BusinessDocument>;
   deleteDraftDocument(docId: string): Promise<void>;
   submitDocument(docId: string): Promise<SubmissionPlan>;
+  cashSaleDocument(
+    doc: BusinessDocument,
+    input: CashSaleInput,
+  ): Promise<CashSalePlan>;
   markDocumentPaid(docId: string, paidDate: string): Promise<MarkPaidPlan>;
   recordPayment(
     docId: string,

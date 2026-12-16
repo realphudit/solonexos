@@ -126,7 +126,8 @@ service cloud.firestore {
         && (!('stock_deducted' in data) || data.stock_deducted is bool)
         && (!('vat_rate' in data) || (isNonNegativeNumber(data.vat_rate) && data.vat_rate <= 1))
         && (!('vat_amount' in data) || isNonNegativeNumber(data.vat_amount))
-        && (!('grand_total' in data) || isNonNegativeNumber(data.grand_total));
+        && (!('grand_total' in data) || isNonNegativeNumber(data.grand_total))
+        && (!('internal_notes' in data) || isString(data.internal_notes));
     }
 
     function isValidLedgerEntry(data, entryId) {

@@ -147,6 +147,7 @@ export function convertQuotationToInvoice(
     notes: qt.notes
       ? `${qt.notes} (แปลงจาก ${qt.doc_id})`
       : `แปลงจากใบเสนอราคา ${qt.doc_id}`,
+    internal_notes: qt.internal_notes,
     source_qt_id: qt.doc_id,
   });
 }
@@ -275,6 +276,84 @@ export function planDocumentSubmission(
     }),
     updatedItems,
     stockMoves,
+    ledgerEntry,
+  };
+}
+
+export interface CashSaleInput {
+  date: string;
+  method: string;
+  note?: string;
+}
+
+export interface CashSalePlan {
+  updatedDoc: BusinessDocument;
+  updatedItems: Item[];
+  stockMoves: StockLedgerEntry[];
+  ledgerEntry: LedgerEntry;
+}
+
+/**
+ * Pure domain planner for 1-click Cash Sale (Draft INV -> Submitted & Paid atomically).
+ * Reuses planDocumentSubmission for Draft validation, item existence, Oversell Guard, and stock deduction.
+ */
+export function planCashSale(
+  doc: BusinessDocument,
+  items: Item[],
+  existingStockMoveIds: string[],
+  existingLedgerIds: string[],
+  input: CashSaleInput,
+): CashSalePlan {
+  if (doc.doc_type !== 'INV') {
+    throw new Error(
+      'ฟังก์ชันขายสด (Submit & รับเงินทันที) ใช้ได้เฉพาะใบแจ้งหนี้/ออเดอร์ (INV) เท่านั้น',
+    );
+  }
+
+  const subPlan = planDocumentSubmission(
+    doc,
+    items,
+    existingStockMoveIds,
+    existingLedgerIds,
+  );
+
+  const docVat =
+    doc.vat_amount ?? round2(doc.gross_amount * (doc.vat_rate ?? 0));
+  const cleanMethod = input.method.trim() || 'เงินสด';
+  const cleanNote = input.note?.trim();
+
+  const paymentRecord: PaymentRecord = stripUndefined({
+    payment_id: `PAY-${doc.doc_id}-1`,
+    date: input.date,
+    amount_gross: doc.gross_amount,
+    vat_amount: docVat > 0 ? docVat : undefined,
+    wht_amount: doc.wht_amount,
+    amount_net: doc.net_receivable,
+    method: cleanMethod,
+    note: cleanNote || 'ขายสด (รับชำระทันที)',
+  });
+
+  const updatedDoc: BusinessDocument = stripUndefined({
+    ...subPlan.updatedDoc,
+    status: 'Paid',
+    paid_date: input.date,
+    payments: [paymentRecord],
+    paid_amount: doc.gross_amount,
+    paid_vat_amount: docVat > 0 ? docVat : undefined,
+    paid_wht_amount: doc.wht_amount,
+    paid_net_amount: doc.net_receivable,
+  });
+
+  const ledgerEntry: LedgerEntry = stripUndefined({
+    ...subPlan.ledgerEntry!,
+    status: 'Paid',
+    note: `ขายสด · รับชำระครบแล้ว ${input.date} (${cleanMethod})${cleanNote ? ` · ${cleanNote}` : ''}`,
+  });
+
+  return {
+    updatedDoc,
+    updatedItems: subPlan.updatedItems,
+    stockMoves: subPlan.stockMoves,
     ledgerEntry,
   };
 }

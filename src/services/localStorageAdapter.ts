@@ -4,11 +4,14 @@ import {
   planCreditNote,
   planDocumentCancellation,
   planDocumentSubmission,
+  planCashSale,
   planMarkAsPaid,
   planRecordPayment,
   planStockAdjustment,
   stripUndefined,
   type CancelPlan,
+  type CashSaleInput,
+  type CashSalePlan,
   type CreditNotePlan,
   type IssueCreditNoteInput,
   type MarkPaidPlan,
@@ -209,6 +212,46 @@ export class LocalStorageAdapter implements StorageAdapter {
     const ledger = plan.ledgerEntry
       ? [...data.ledger, plan.ledgerEntry]
       : data.ledger;
+    const stockLedger = [...data.stockLedger, ...plan.stockMoves];
+    this.write({ ...data, items, documents, ledger, stockLedger });
+    return plan;
+  }
+
+  async cashSaleDocument(
+    docData: BusinessDocument,
+    input: CashSaleInput,
+  ): Promise<CashSalePlan> {
+    const safeId = assertSafeDocId(docData.doc_id, 'เลขที่เอกสาร');
+    const data = this.read();
+    const existingIdx = data.documents.findIndex((d) => d.doc_id === safeId);
+    if (existingIdx >= 0 && data.documents[existingIdx].status !== 'Draft') {
+      throw new Error(
+        `เอกสาร ${safeId} อยู่ในสถานะ ${data.documents[existingIdx].status} ไม่สามารถบันทึกขายสดซ้ำได้`,
+      );
+    }
+
+    const cleanDraft = stripUndefined({
+      ...docData,
+      doc_id: safeId,
+      status: 'Draft' as const,
+    });
+    const plan = planCashSale(
+      cleanDraft,
+      data.items,
+      data.stockLedger.map((m) => m.move_id),
+      data.ledger.map((l) => l.entry_id),
+      input,
+    );
+
+    const updatedItemMap = new Map(
+      plan.updatedItems.map((it) => [it.item_id, it]),
+    );
+    const items = data.items.map((it) => updatedItemMap.get(it.item_id) ?? it);
+    const documents =
+      existingIdx >= 0
+        ? data.documents.map((d, i) => (i === existingIdx ? plan.updatedDoc : d))
+        : [plan.updatedDoc, ...data.documents];
+    const ledger = [...data.ledger, plan.ledgerEntry];
     const stockLedger = [...data.stockLedger, ...plan.stockMoves];
     this.write({ ...data, items, documents, ledger, stockLedger });
     return plan;

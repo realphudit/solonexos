@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, Printer, Trash2, X } from 'lucide-react';
+import { Plus, Printer, Search, Trash2, X } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
 import {
   getTodayYmd,
@@ -8,6 +8,7 @@ import {
 } from '../domain/calculations';
 import { generateNextId, stripUndefined } from '../domain/documentLifecycle';
 import { formatThaiDate, formatThb } from '../domain/formatters';
+import { filterLedgerEntries } from '../domain/searchFilters';
 import {
   generateNextWhtCertNo,
   WHT_OUTBOUND_INCOME_TYPES,
@@ -39,6 +40,9 @@ export const LedgerPage: React.FC = () => {
     triggerPrintWht,
   } = useSoloNex();
   const [filterType, setFilterType] = useState<'ALL' | LedgerType>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
   const [showAdd, setShowAdd] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<LedgerEntry | null>(null);
@@ -88,13 +92,30 @@ export const LedgerPage: React.FC = () => {
       b.date.localeCompare(a.date) || b.entry_id.localeCompare(a.entry_id),
   );
 
-  const filtered = sortedLedger.filter((e) => {
+  const visibleLedger = sortedLedger.filter((e) => {
     const isCreditNote = e.doc_ref.startsWith('CN-');
     if (!isCreditNote && isSyntheticSummaryExpense(e, recognizedDocIds)) {
       return false;
     }
-    return filterType === 'ALL' || e.type === filterType;
+    return true;
   });
+
+  const filtered = filterLedgerEntries(visibleLedger, {
+    type: filterType,
+    searchQuery,
+    dateFrom,
+    dateTo,
+  });
+
+  const hasActiveSearchOrDate = Boolean(
+    searchQuery.trim() || dateFrom || dateTo,
+  );
+  const filteredIncomeSubtotal = filtered
+    .filter((e) => e.type === 'INCOME')
+    .reduce((s, e) => s + e.amount, 0);
+  const filteredExpenseSubtotal = filtered
+    .filter((e) => e.type === 'EXPENSE')
+    .reduce((s, e) => s + e.amount, 0);
 
   const totalIncome = dataset.ledger
     .filter((e) => e.type === 'INCOME')
@@ -267,26 +288,109 @@ export const LedgerPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Filter */}
-      <div className="flex gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-sm text-xs">
-        {[
-          { id: 'ALL', label: 'ทั้งหมด' },
-          { id: 'INCOME', label: 'เฉพาะรายรับ (INCOME)' },
-          { id: 'EXPENSE', label: 'เฉพาะรายจ่าย (EXPENSE)' },
-        ].map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            onClick={() => setFilterType(f.id as 'ALL' | LedgerType)}
-            className={`px-3 py-1.5 rounded-lg font-semibold ${
-              filterType === f.id
-                ? 'bg-brand-navy text-white'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            {f.label}
-          </button>
-        ))}
+      {/* Filter & Search Bar */}
+      <div className="bg-white p-2.5 rounded-xl border border-slate-200 shadow-sm text-xs space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            { id: 'ALL', label: `ทั้งหมด (${visibleLedger.length})` },
+            {
+              id: 'INCOME',
+              label: `เฉพาะรายรับ (${visibleLedger.filter((e) => e.type === 'INCOME').length})`,
+            },
+            {
+              id: 'EXPENSE',
+              label: `เฉพาะรายจ่าย (${visibleLedger.filter((e) => e.type === 'EXPENSE').length})`,
+            },
+          ].map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setFilterType(f.id as 'ALL' | LedgerType)}
+              className={`px-3 py-1.5 rounded-lg font-semibold ${
+                filterType === f.id
+                  ? 'bg-brand-navy text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+          <span className="ml-auto text-[11px] font-semibold text-slate-500">
+            แสดง {filtered.length} / {visibleLedger.length} รายการ
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+          <div className="relative flex-1 min-w-[210px]">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ค้นหารหัส, หมวดหมู่, รายละเอียด, เลขใบกำกับ, ผู้ขาย, เลข 50 ทวิ..."
+              className="w-full rounded-lg border border-slate-300 pl-8 pr-8 py-1.5"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                aria-label="ล้างคำค้นหา"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-500">วันที่:</span>
+            <input
+              type="date"
+              aria-label="วันที่เริ่มต้น"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+            />
+            <span className="text-slate-400">-</span>
+            <input
+              type="date"
+              aria-label="วันที่สิ้นสุด"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+            />
+          </div>
+          {(hasActiveSearchOrDate || filterType !== 'ALL') && (
+            <button
+              type="button"
+              onClick={() => {
+                setFilterType('ALL');
+                setSearchQuery('');
+                setDateFrom('');
+                setDateTo('');
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100 font-semibold"
+            >
+              ล้างตัวกรอง
+            </button>
+          )}
+        </div>
+
+        {hasActiveSearchOrDate && (
+          <div className="text-[11px] text-slate-600 flex flex-wrap gap-4 pt-1 border-t border-slate-100">
+            <span>
+              ยอดรวมตามตัวกรอง — รายรับ:{' '}
+              <strong className="text-brand-emerald">
+                +฿{formatThb(filteredIncomeSubtotal)}
+              </strong>
+            </span>
+            <span>
+              รายจ่าย:{' '}
+              <strong className="text-rose-600">
+                -฿{formatThb(filteredExpenseSubtotal)}
+              </strong>
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Table */}
@@ -306,7 +410,14 @@ export const LedgerPage: React.FC = () => {
             </tr>
           </thead>
           <tbody>
-            {filtered.map((entry) => (
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={9} className="p-8 text-center text-slate-400">
+                  ไม่พบรายการบัญชีที่ตรงกับเงื่อนไขการค้นหา
+                </td>
+              </tr>
+            ) : (
+              filtered.map((entry) => (
               <tr key={entry.entry_id} className="border-b border-slate-100 hover:bg-slate-50/70">
                 <td className="p-3 font-mono text-slate-700 whitespace-nowrap">
                   {entry.entry_id}
@@ -396,7 +507,8 @@ export const LedgerPage: React.FC = () => {
                   )}
                 </td>
               </tr>
-            ))}
+              ))
+            )}
           </tbody>
         </table>
       </div>
