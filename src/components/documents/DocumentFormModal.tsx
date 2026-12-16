@@ -65,12 +65,22 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
   const [dueDate, setDueDate] = useState<string>(
     initialDoc?.due_date ?? addDaysYmd(defaultDate, 7),
   );
+  const salesCustomers = customers.filter(
+    (c) =>
+      (c.contact_role ?? 'customer') !== 'vendor' ||
+      c.customer_id === initialDoc?.customer_id,
+  );
+  const selectableCustomers =
+    salesCustomers.length > 0 ? salesCustomers : customers;
+
   const [customerId, setCustomerId] = useState<string>(
-    initialDoc?.customer_id ?? customers[0]?.customer_id ?? '',
+    initialDoc?.customer_id ?? selectableCustomers[0]?.customer_id ?? '',
   );
   const [whtRate, setWhtRate] = useState<number>(
     initialDoc?.wht_rate ??
-      (customers[0]?.customer_type === 'B2B' ? settings.defaultWhtRate : 0),
+      (selectableCustomers[0]?.customer_type === 'B2B'
+        ? settings.defaultWhtRate
+        : 0),
   );
   const [vatRate, setVatRate] = useState<number>(
     initialDoc?.vat_rate ?? (settings.vatRegistered ? 0.07 : 0),
@@ -365,7 +375,7 @@ export const DocumentFormModal: React.FC<DocumentFormModalProps> = ({
                     {customerId} — {initialDoc?.customer_name} (ถูกลบจาก CRM)
                   </option>
                 )}
-                {customers.map((c) => (
+                {selectableCustomers.map((c) => (
                   <option key={c.customer_id} value={c.customer_id}>
                     {c.customer_id} — {c.name} ({c.customer_type})
                   </option>

@@ -460,6 +460,7 @@ export interface WhtPayableRow {
   wht_form_type: WhtFormType;
   vendor_name: string;
   vendor_tax_id: string;
+  vendor_branch_code: string;
   vendor_address: string;
   wht_income_type: string;
   description: string;
@@ -512,6 +513,15 @@ export function buildWhtPayableSummary(
     )
     .sort((a, b) => a.date.localeCompare(b.date) || a.entry_id.localeCompare(b.entry_id));
 
+  const customerByTaxId = new Map(
+    dataset.customers
+      .filter((c) => normalizeTaxIdDigits(c.tax_id).length > 0)
+      .map((c) => [normalizeTaxIdDigits(c.tax_id), c]),
+  );
+  const customerByName = new Map(
+    dataset.customers.map((c) => [c.name.trim(), c]),
+  );
+
   const rows: WhtPayableRow[] = targetEntries.map((e) => {
     const gross = round2(e.amount);
     const vat = round2(e.vat_amount ?? 0);
@@ -524,6 +534,11 @@ export function buildWhtPayableSummary(
           : 0;
     const formType: WhtFormType =
       e.wht_form_type === 'PND53' ? 'PND53' : 'PND3';
+    const matchedContact =
+      (e.vendor_tax_id
+        ? customerByTaxId.get(normalizeTaxIdDigits(e.vendor_tax_id))
+        : undefined) ??
+      (e.vendor_name ? customerByName.get(e.vendor_name.trim()) : undefined);
     return {
       entry_id: e.entry_id,
       date: e.date,
@@ -531,6 +546,7 @@ export function buildWhtPayableSummary(
       wht_form_type: formType,
       vendor_name: e.vendor_name || e.description || '-',
       vendor_tax_id: e.vendor_tax_id || '',
+      vendor_branch_code: matchedContact?.branch_code?.trim() || '00000',
       vendor_address: e.vendor_address || '',
       wht_income_type: e.wht_income_type || WHT_OUTBOUND_INCOME_TYPES[0].label,
       description: e.description,
@@ -614,6 +630,176 @@ export function exportWhtPayableCsv(
       r.net_paid.toFixed(2),
     ]),
   );
+}
+
+export function normalizeTaxIdDigits(taxId: string | undefined): string {
+  return (taxId ?? '').replace(/\D/g, '');
+}
+
+export function sanitizeRdPrepField(value: string | undefined): string {
+  return (value ?? '')
+    .replace(/[|\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function toThaiBuddhistDateSlash(ymd: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((ymd ?? '').trim());
+  if (!match) return sanitizeRdPrepField(ymd);
+  const beYear = Number.parseInt(match[1], 10) + 543;
+  return `${match[3]}/${match[2]}/${beYear}`;
+}
+
+export function splitThaiPersonName(fullName: string): {
+  title: string;
+  firstName: string;
+  lastName: string;
+} {
+  const cleaned = sanitizeRdPrepField(fullName);
+  const prefixes = ['นางสาว', 'น.ส.', 'นาย', 'นาง', 'ดร.'];
+  let title = '';
+  let rest = cleaned;
+  for (const prefix of prefixes) {
+    if (cleaned.startsWith(prefix)) {
+      title = prefix;
+      rest = cleaned.slice(prefix.length).trim();
+      break;
+    }
+  }
+  const parts = rest.split(/\s+/).filter(Boolean);
+  return {
+    title,
+    firstName: parts[0] ?? '',
+    lastName: parts.slice(1).join(' '),
+  };
+}
+
+export function splitThaiCompanyName(fullName: string): {
+  prefix: string;
+  name: string;
+} {
+  const cleaned = sanitizeRdPrepField(fullName);
+  const prefixes = [
+    'บริษัท',
+    'ห้างหุ้นส่วนจำกัด',
+    'หจก.',
+    'บจก.',
+    'ห้างหุ้นส่วนสามัญ',
+  ];
+  for (const prefix of prefixes) {
+    if (cleaned.startsWith(prefix)) {
+      return {
+        prefix,
+        name: cleaned.slice(prefix.length).trim(),
+      };
+    }
+  }
+  return { prefix: '', name: cleaned };
+}
+
+export function buildRdPrepFilename(
+  formType: WhtFormType,
+  settings: { taxId?: string; branchCode?: string },
+  period: string,
+): string {
+  const taxId = normalizeTaxIdDigits(settings.taxId) || '0000000000000';
+  const branch = (normalizeTaxIdDigits(settings.branchCode) || '00000').padStart(
+    6,
+    '0',
+  );
+  const monthMatch = /^(\d{4})-(\d{2})$/.exec((period ?? '').trim());
+  if (monthMatch) {
+    const beYear = Number.parseInt(monthMatch[1], 10) + 543;
+    return `${formType}_${taxId}_${branch}_${beYear}_${monthMatch[2]}_00_00.txt`;
+  }
+  const yearNum = Number.parseInt((period ?? '').slice(0, 4), 10);
+  const beYear = Number.isFinite(yearNum) ? yearNum + 543 : 2570;
+  return `${formType}_${taxId}_${branch}_${beYear}_ALL_00_00.txt`;
+}
+
+export function exportRdPrepWhtTxt(
+  summary: WhtPayableSummary,
+  formType: WhtFormType,
+): string {
+  const rows = formType === 'PND3' ? summary.pnd3Rows : summary.pnd53Rows;
+  const header =
+    formType === 'PND3'
+      ? [
+          'ลำดับที่',
+          'เลขประจำตัวผู้เสียภาษี',
+          'คำนำหน้าชื่อ',
+          'ชื่อ',
+          'นามสกุล',
+          'ที่อยู่',
+          'วันเดือนปีที่จ่าย',
+          'ประเภทเงินได้',
+          'อัตราภาษี',
+          'จำนวนเงินที่จ่าย',
+          'จำนวนเงินภาษีที่หัก',
+          'เงื่อนไขการหักภาษี',
+        ].join('|')
+      : [
+          'ลำดับที่',
+          'เลขประจำตัวผู้เสียภาษี',
+          'เลขที่สาขา',
+          'คำนำหน้าชื่อ',
+          'ชื่อผู้รับเงิน',
+          'ที่อยู่',
+          'วันเดือนปีที่จ่าย',
+          'ประเภทเงินได้',
+          'อัตราภาษี',
+          'จำนวนเงินที่จ่าย',
+          'จำนวนเงินภาษีที่หัก',
+          'เงื่อนไขการหักภาษี',
+        ].join('|');
+
+  const lines = rows.map((r, idx) => {
+    const seq = String(idx + 1);
+    const taxId = normalizeTaxIdDigits(r.vendor_tax_id);
+    const address = sanitizeRdPrepField(r.vendor_address);
+    const dateBe = toThaiBuddhistDateSlash(r.date);
+    const incomeType = sanitizeRdPrepField(r.wht_income_type);
+    const ratePct = (r.wht_rate * 100).toFixed(2);
+    const gross = r.gross_amount.toFixed(2);
+    const whtAmt = r.wht_amount.toFixed(2);
+    const condition = '1';
+
+    if (formType === 'PND3') {
+      const { title, firstName, lastName } = splitThaiPersonName(r.vendor_name);
+      return [
+        seq,
+        taxId,
+        title,
+        firstName,
+        lastName,
+        address,
+        dateBe,
+        incomeType,
+        ratePct,
+        gross,
+        whtAmt,
+        condition,
+      ].join('|');
+    }
+
+    const { prefix, name } = splitThaiCompanyName(r.vendor_name);
+    return [
+      seq,
+      taxId,
+      sanitizeRdPrepField(r.vendor_branch_code || '00000'),
+      prefix,
+      name,
+      address,
+      dateBe,
+      incomeType,
+      ratePct,
+      gross,
+      whtAmt,
+      condition,
+    ].join('|');
+  });
+
+  return [header, ...lines].join('\r\n');
 }
 
 // --- ภ.ง.ด.90 / ภ.ง.ด.94 Personal Income Tax Estimator ---

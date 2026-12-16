@@ -63,6 +63,7 @@ export const LedgerPage: React.FC = () => {
   const [hasInputVat, setHasInputVat] = useState(false);
   const [inputVatAmount, setInputVatAmount] = useState<number>(0);
   const [taxInvoiceNo, setTaxInvoiceNo] = useState('');
+  const [selectedVendorId, setSelectedVendorId] = useState('');
   const [vendorName, setVendorName] = useState('');
   const [vendorTaxId, setVendorTaxId] = useState('');
   const [vendorAddress, setVendorAddress] = useState('');
@@ -149,6 +150,7 @@ export const LedgerPage: React.FC = () => {
     setHasInputVat(false);
     setInputVatAmount(0);
     setTaxInvoiceNo('');
+    setSelectedVendorId('');
     setVendorName('');
     setVendorTaxId('');
     setVendorAddress('');
@@ -158,6 +160,28 @@ export const LedgerPage: React.FC = () => {
     setWhtRate(0.03);
     setWhtAmount(0);
     setWhtCertNo('');
+  };
+
+  const vendorContacts = dataset.customers.filter(
+    (c) => c.contact_role === 'vendor' || c.contact_role === 'both',
+  );
+  const otherContacts = dataset.customers.filter(
+    (c) => c.contact_role !== 'vendor' && c.contact_role !== 'both',
+  );
+
+  const handlePickVendorContact = (contactId: string) => {
+    setSelectedVendorId(contactId);
+    const contact = dataset.customers.find((c) => c.customer_id === contactId);
+    if (!contact) return;
+    setVendorName(contact.name);
+    setVendorTaxId(contact.tax_id || '');
+    setVendorAddress(contact.address?.trim() || contact.province || '');
+    const taxDigits = (contact.tax_id ?? '').replace(/\D/g, '');
+    setWhtFormType(
+      contact.customer_type === 'B2B' || taxDigits.startsWith('0')
+        ? 'PND53'
+        : 'PND3',
+    );
   };
 
   const handleOpenAdd = () => {
@@ -628,6 +652,36 @@ export const LedgerPage: React.FC = () => {
 
                 {hasInputVat && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-600 mb-1">
+                        เลือกผู้ขายจากสมุดผู้ติดต่อ (Auto-fill)
+                      </label>
+                      <select
+                        value={selectedVendorId}
+                        onChange={(e) => handlePickVendorContact(e.target.value)}
+                        className="w-full rounded-lg border border-sky-300 bg-white px-2.5 py-1.5 font-semibold text-slate-800"
+                      >
+                        <option value="">-- พิมพ์เอง หรือเลือกผู้ติดต่อด้านล่าง --</option>
+                        {vendorContacts.length > 0 && (
+                          <optgroup label="ผู้จำหน่าย / Outsource">
+                            {vendorContacts.map((c) => (
+                              <option key={c.customer_id} value={c.customer_id}>
+                                {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {otherContacts.length > 0 && (
+                          <optgroup label="ผู้ติดต่ออื่นๆ">
+                            {otherContacts.map((c) => (
+                              <option key={c.customer_id} value={c.customer_id}>
+                                {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    </div>
                     <div>
                       <label className="block font-semibold text-slate-600 mb-1">
                         ยอดภาษีซื้อ 7% (บาท)
@@ -723,6 +777,36 @@ export const LedgerPage: React.FC = () => {
 
                   {hasOutboundWht && (
                     <div className="space-y-2 pt-1">
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">
+                          เลือกผู้รับจ้าง / Outsource จากสมุดผู้ติดต่อ (Auto-fill ชื่อ, Tax ID, ที่อยู่, ภ.ง.ด.)
+                        </label>
+                        <select
+                          value={selectedVendorId}
+                          onChange={(e) => handlePickVendorContact(e.target.value)}
+                          className="w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-semibold text-slate-800"
+                        >
+                          <option value="">-- พิมพ์เอง หรือเลือกผู้ติดต่อด้านล่าง --</option>
+                          {vendorContacts.length > 0 && (
+                            <optgroup label="ผู้จำหน่าย / Outsource">
+                              {vendorContacts.map((c) => (
+                                <option key={c.customer_id} value={c.customer_id}>
+                                  {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {otherContacts.length > 0 && (
+                            <optgroup label="ผู้ติดต่ออื่นๆ">
+                              {otherContacts.map((c) => (
+                                <option key={c.customer_id} value={c.customer_id}>
+                                  {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <div>
                           <label className="block font-semibold text-slate-600 mb-1">

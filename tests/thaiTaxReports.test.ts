@@ -14,12 +14,14 @@ import { UTF8_BOM } from '../src/domain/csvBridge';
 import {
   buildETaxSummaryJson,
   buildPp30Report,
+  buildRdPrepFilename,
   buildWht50TawiSummary,
   buildWhtPayableSummary,
   calculateThaiPitProgressiveTax,
   estimateThaiPersonalIncomeTax,
   exportPp30InputVatCsv,
   exportPp30OutputVatCsv,
+  exportRdPrepWhtTxt,
   exportWht50TawiCsv,
   exportWhtPayableCsv,
   generateNextWhtCertNo,
@@ -338,5 +340,129 @@ describe('VAT 7% Document Math, PP.30, 50 Tawi & Thai PIT (PND 90/94)', () => {
       incomeSection: '40(2)',
     });
     expect(pit.whtCreditTotal).toBe(3060);
+  });
+
+  it('exports RD Prep pipe-delimited .txt files for PND 3 and PND 53 with Buddhist Era dates and Thai name splitting', () => {
+    const caseA = createCaseASeed();
+    const withVendorContacts = {
+      ...caseA,
+      settings: {
+        ...caseA.settings,
+        taxId: '1-4099-00999-88-7',
+        branchCode: '00000',
+      },
+      customers: [
+        ...caseA.customers,
+        {
+          customer_id: 'VEND-01',
+          name: 'บริษัท เทคสตูดิโอ จำกัด',
+          customer_type: 'B2B' as const,
+          contact_role: 'vendor' as const,
+          phone: '02-000-0000',
+          email: '',
+          province: 'กรุงเทพฯ',
+          tax_id: '0105561234567',
+          branch_code: '00002',
+          address: '101 อาคารดิจิทัล|ชั้น 5\nกรุงเทพฯ',
+          notes: '',
+        },
+      ],
+      ledger: [
+        ...caseA.ledger,
+        {
+          entry_id: 'LED-EXP-RD-01',
+          date: '2027-01-25',
+          type: 'EXPENSE' as const,
+          category: 'ค่าจ้างฟรีแลนซ์เสริม',
+          doc_ref: '50TW-202701-001',
+          customer_id: '',
+          description: 'จ้างออกแบบ UI',
+          amount: 10000,
+          wht_amount: 300,
+          wht_rate: 0.03,
+          wht_form_type: 'PND3' as const,
+          wht_income_type: 'ค่าจ้างทำของ / ค่าบริการ (ม.40(7)/(8))',
+          wht_cert_no: '50TW-202701-001',
+          vendor_name: 'นายสมชาย ดีไซเนอร์',
+          vendor_tax_id: '1-4099-00112-23-3',
+          vendor_address: '99 ถ.มิตรภาพ|จ.ขอนแก่น 40000',
+          status: 'Paid' as const,
+          note: '',
+        },
+        {
+          entry_id: 'LED-EXP-RD-02',
+          date: '2027-01-28',
+          type: 'EXPENSE' as const,
+          category: 'ค่าจ้างฟรีแลนซ์เสริม',
+          doc_ref: 'TIV-01',
+          customer_id: '',
+          description: 'จ้างพัฒนา API',
+          amount: 20000,
+          wht_amount: 600,
+          wht_rate: 0.03,
+          wht_form_type: 'PND53' as const,
+          wht_income_type: 'ค่าจ้างทำของ / ค่าบริการ (ม.40(7)/(8))',
+          wht_cert_no: '50TW-202701-002',
+          vendor_name: 'บริษัท เทคสตูดิโอ จำกัด',
+          vendor_tax_id: '0105561234567',
+          vendor_address: '101 อาคารดิจิทัล|ชั้น 5\nกรุงเทพฯ',
+          status: 'Paid' as const,
+          note: '',
+        },
+      ],
+    };
+
+    const payable = buildWhtPayableSummary(withVendorContacts, '2027-01');
+
+    expect(
+      buildRdPrepFilename('PND3', withVendorContacts.settings, '2027-01'),
+    ).toBe('PND3_1409900999887_000000_2570_01_00_00.txt');
+    expect(
+      buildRdPrepFilename('PND53', withVendorContacts.settings, '2027'),
+    ).toBe('PND53_1409900999887_000000_2570_ALL_00_00.txt');
+
+    const pnd3Txt = exportRdPrepWhtTxt(payable, 'PND3');
+    expect(pnd3Txt.startsWith(UTF8_BOM)).toBe(false);
+    expect(pnd3Txt).toContain('\r\n');
+    const pnd3Lines = pnd3Txt.split('\r\n');
+    expect(pnd3Lines).toHaveLength(2);
+    expect(pnd3Lines[0].split('|')).toHaveLength(12);
+    const pnd3Cols = pnd3Lines[1].split('|');
+    expect(pnd3Cols).toHaveLength(12);
+    expect(pnd3Cols).toEqual([
+      '1',
+      '1409900112233',
+      'นาย',
+      'สมชาย',
+      'ดีไซเนอร์',
+      '99 ถ.มิตรภาพ จ.ขอนแก่น 40000',
+      '25/01/2570',
+      'ค่าจ้างทำของ / ค่าบริการ (ม.40(7)/(8))',
+      '3.00',
+      '10000.00',
+      '300.00',
+      '1',
+    ]);
+
+    const pnd53Txt = exportRdPrepWhtTxt(payable, 'PND53');
+    const pnd53Lines = pnd53Txt.split('\r\n');
+    expect(pnd53Lines).toHaveLength(2);
+    expect(pnd53Lines[0].split('|')).toHaveLength(12);
+    const pnd53Cols = pnd53Lines[1].split('|');
+    expect(pnd53Cols).toHaveLength(12);
+    expect(pnd53Cols).toEqual([
+      '1',
+      '0105561234567',
+      '00002',
+      'บริษัท',
+      'เทคสตูดิโอ จำกัด',
+      '101 อาคารดิจิทัล ชั้น 5 กรุงเทพฯ',
+      '28/01/2570',
+      'ค่าจ้างทำของ / ค่าบริการ (ม.40(7)/(8))',
+      '3.00',
+      '20000.00',
+      '600.00',
+      '1',
+    ]);
   });
 });

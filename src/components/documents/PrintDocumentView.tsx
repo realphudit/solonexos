@@ -139,6 +139,9 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
           {customer?.branch_code || '00000'} · จังหวัด:{' '}
           {customer?.province || '-'} · โทร: {customer?.phone || '-'}
         </div>
+        {customer?.address && (
+          <div className="text-slate-700 mt-0.5">ที่อยู่: {customer.address}</div>
+        )}
       </div>
 
       {/* Line Items Table */}

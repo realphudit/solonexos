@@ -337,5 +337,59 @@ describe.runIf(Boolean(EMULATOR_HOST))(
       expect(savedStaffDoc.exists()).toBe(true);
       expect(savedStaffDoc.data()?.status).toBe('Paid');
     });
+
+    it('validates unified Customer/Vendor contact_role and address in firestore.rules', async () => {
+      const uid = 'owner-contacts';
+      const ownerDb = testEnv.authenticatedContext(uid).firestore();
+
+      await assertSucceeds(
+        setDoc(doc(ownerDb, 'users', uid, 'customers', 'VEND-01'), {
+          customer_id: 'VEND-01',
+          name: 'บริษัท พาร์ทเนอร์ จำกัด',
+          customer_type: 'B2B',
+          contact_role: 'vendor',
+          phone: '02-111-2222',
+          email: '',
+          province: 'กรุงเทพฯ',
+          tax_id: '0105560000111',
+          branch_code: '00000',
+          address: '999 ถนนรัชดาภิเษก กรุงเทพฯ',
+          notes: '',
+        }),
+      );
+
+      await assertSucceeds(
+        setDoc(doc(ownerDb, 'users', uid, 'customers', 'CUST-BOTH-01'), {
+          customer_id: 'CUST-BOTH-01',
+          name: 'คู่ค้า สองบทบาท',
+          customer_type: 'SME',
+          contact_role: 'both',
+          phone: '',
+          email: '',
+          province: 'ขอนแก่น',
+          tax_id: '',
+          notes: '',
+        }),
+      );
+
+      await assertFails(
+        setDoc(doc(ownerDb, 'users', uid, 'customers', 'VEND-BAD-ROLE'), {
+          customer_id: 'VEND-BAD-ROLE',
+          name: 'Invalid Role',
+          customer_type: 'SME',
+          contact_role: 'admin',
+        }),
+      );
+
+      await assertFails(
+        setDoc(doc(ownerDb, 'users', uid, 'customers', 'VEND-BAD-ADDR'), {
+          customer_id: 'VEND-BAD-ADDR',
+          name: 'Invalid Address',
+          customer_type: 'SME',
+          contact_role: 'vendor',
+          address: 12345,
+        }),
+      );
+    });
   },
 );

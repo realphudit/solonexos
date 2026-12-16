@@ -5,6 +5,7 @@ import {
   Clock,
   Download,
   FileCode2,
+  FileText,
   Printer,
   Receipt,
   ShieldAlert,
@@ -15,11 +16,13 @@ import { formatThaiDate, formatThb } from '../domain/formatters';
 import {
   buildETaxSummaryJson,
   buildPp30Report,
+  buildRdPrepFilename,
   buildWht50TawiSummary,
   buildWhtPayableSummary,
   estimateThaiPersonalIncomeTax,
   exportPp30InputVatCsv,
   exportPp30OutputVatCsv,
+  exportRdPrepWhtTxt,
   exportWht50TawiCsv,
   exportWhtPayableCsv,
 } from '../domain/thaiTaxReports';
@@ -714,6 +717,47 @@ export const TaxCenterPage: React.FC = () => {
                   >
                     <Download className="w-3.5 h-3.5" /> Export รวม CSV
                   </button>
+                  <button
+                    type="button"
+                    disabled={!canExportTax || whtPayableSummary.pnd3Count === 0}
+                    onClick={() =>
+                      triggerDownload(
+                        buildRdPrepFilename(
+                          'PND3',
+                          dataset.settings,
+                          whtPayablePeriod,
+                        ),
+                        exportRdPrepWhtTxt(whtPayableSummary, 'PND3'),
+                        'text/plain;charset=utf-8;',
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-50"
+                    title="ส่งออก Text File (.txt) คั่นด้วย | สำหรับนำเข้าโปรแกรม RD Prep ภ.ง.ด.3"
+                  >
+                    <FileText className="w-3.5 h-3.5" /> Export RD Prep ภ.ง.ด.3 (.txt)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canExportTax || whtPayableSummary.pnd53Count === 0}
+                    onClick={() =>
+                      triggerDownload(
+                        buildRdPrepFilename(
+                          'PND53',
+                          dataset.settings,
+                          whtPayablePeriod,
+                        ),
+                        exportRdPrepWhtTxt(whtPayableSummary, 'PND53'),
+                        'text/plain;charset=utf-8;',
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 text-white font-semibold hover:bg-amber-800 disabled:opacity-50"
+                    title="ส่งออก Text File (.txt) คั่นด้วย | สำหรับนำเข้าโปรแกรม RD Prep ภ.ง.ด.53"
+                  >
+                    <FileText className="w-3.5 h-3.5" /> Export RD Prep ภ.ง.ด.53 (.txt)
+                  </button>
+                </div>
+                <div className="w-full text-[11px] text-slate-500 pt-2 border-t border-slate-100">
+                  วิธีนำเข้า RD Prep: เลือกตัวคั่น <code className="font-mono font-bold">|</code> (Pipe), รหัสอักขระ UTF-8, ติ๊กบรรทัดแรกเป็นชื่อคอลัมน์, วันที่เป็น พ.ศ. <code className="font-mono">DD/MM/YYYY</code> พร้อมนำเข้าสร้างไฟล์ <code className="font-mono">.rdx</code>
                 </div>
               </div>
 

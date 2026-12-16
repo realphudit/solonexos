@@ -2,6 +2,7 @@
 
 export type BusinessMode = 'service' | 'retail';
 export type CustomerType = 'B2B' | 'SME' | 'Retail' | 'Platform';
+export type ContactRole = 'customer' | 'vendor' | 'both';
 export type ItemType = 'Service' | 'Product';
 export type DocType = 'QT' | 'INV' | 'CN';
 export type DocStatus = 'Draft' | 'Submitted' | 'Partial' | 'Paid' | 'Cancelled';
@@ -86,6 +87,8 @@ export interface Customer {
   province: string;
   tax_id: string;
   branch_code?: string;
+  address?: string;
+  contact_role?: ContactRole;
   notes: string;
 }
 

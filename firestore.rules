@@ -93,7 +93,9 @@ service cloud.firestore {
       return isNonEmptyString(data.customer_id)
         && data.customer_id == customerId
         && isNonEmptyString(data.name)
-        && (data.customer_type in ['B2B', 'SME', 'Retail', 'Platform']);
+        && (data.customer_type in ['B2B', 'SME', 'Retail', 'Platform'])
+        && (!('contact_role' in data) || (data.contact_role in ['customer', 'vendor', 'both']))
+        && (!('address' in data) || isString(data.address));
     }
 
     function isValidItem(data, itemId) {
