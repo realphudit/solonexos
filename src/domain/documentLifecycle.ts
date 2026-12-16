@@ -89,12 +89,42 @@ export function recalculateDocumentTotals(
     };
   });
 
-  const grossAmount = round2(
+  const linesSubtotal = round2(
     normalizedItems.reduce((sum, l) => sum + l.line_total, 0),
   );
+  const discountType = doc.discount_type === 'percent' ? 'percent' : 'amount';
+  const rawDiscountVal = Math.max(0, Number(doc.discount_value) || 0);
+  const clampedDiscountVal =
+    discountType === 'percent'
+      ? Math.min(100, rawDiscountVal)
+      : round2(Math.min(linesSubtotal, rawDiscountVal));
+  const discountAmount =
+    discountType === 'percent'
+      ? round2(linesSubtotal * (clampedDiscountVal / 100))
+      : clampedDiscountVal;
+  const afterDiscount = round2(Math.max(0, linesSubtotal - discountAmount));
+
   const vatRate = Math.min(1, Math.max(0, Number(doc.vat_rate) || 0));
-  const vatAmount = vatRate > 0 ? round2(grossAmount * vatRate) : 0;
-  const grandTotal = round2(grossAmount + vatAmount);
+  const vatPriceMode =
+    doc.vat_price_mode === 'included' ? 'included' : 'excluded';
+
+  let grossAmount: number;
+  let vatAmount: number;
+  let grandTotal: number;
+  if (vatRate > 0 && vatPriceMode === 'included') {
+    grandTotal = afterDiscount;
+    grossAmount = round2(grandTotal / (1 + vatRate));
+    vatAmount = round2(grandTotal - grossAmount);
+  } else if (vatRate > 0) {
+    grossAmount = afterDiscount;
+    vatAmount = round2(grossAmount * vatRate);
+    grandTotal = round2(grossAmount + vatAmount);
+  } else {
+    grossAmount = afterDiscount;
+    vatAmount = 0;
+    grandTotal = afterDiscount;
+  }
+
   const whtRate = Math.min(1, Math.max(0, Number(doc.wht_rate) || 0));
   const whtAmount = round2(grossAmount * whtRate);
   const netReceivable = round2(grandTotal - whtAmount);
@@ -102,8 +132,13 @@ export function recalculateDocumentTotals(
   return stripUndefined({
     ...doc,
     items: normalizedItems,
+    subtotal_before_discount: discountAmount > 0 ? linesSubtotal : undefined,
+    discount_type: discountAmount > 0 ? discountType : undefined,
+    discount_value: discountAmount > 0 ? clampedDiscountVal : undefined,
+    discount_amount: discountAmount > 0 ? discountAmount : undefined,
     gross_amount: grossAmount,
     vat_rate: vatRate > 0 ? vatRate : undefined,
+    vat_price_mode: vatRate > 0 ? vatPriceMode : undefined,
     vat_amount: vatRate > 0 ? vatAmount : undefined,
     grand_total: vatRate > 0 ? grandTotal : undefined,
     wht_rate: whtRate,
@@ -136,7 +171,10 @@ export function convertQuotationToInvoice(
     customer_id: qt.customer_id,
     customer_name: qt.customer_name,
     items: qt.items.map((line) => ({ ...line })),
+    discount_type: qt.discount_type,
+    discount_value: qt.discount_value,
     vat_rate: qt.vat_rate,
+    vat_price_mode: qt.vat_price_mode,
     wht_rate: qt.wht_rate,
     gp_fee: qt.gp_fee,
     shipping_cost: qt.shipping_cost,

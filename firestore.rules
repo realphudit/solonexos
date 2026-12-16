@@ -127,8 +127,13 @@ service cloud.firestore {
         && (data.status in ['Draft', 'Submitted', 'Partial', 'Paid', 'Cancelled'])
         && (!('stock_deducted' in data) || data.stock_deducted is bool)
         && (!('vat_rate' in data) || (isNonNegativeNumber(data.vat_rate) && data.vat_rate <= 1))
+        && (!('vat_price_mode' in data) || (data.vat_price_mode in ['excluded', 'included']))
         && (!('vat_amount' in data) || isNonNegativeNumber(data.vat_amount))
         && (!('grand_total' in data) || isNonNegativeNumber(data.grand_total))
+        && (!('subtotal_before_discount' in data) || isNonNegativeNumber(data.subtotal_before_discount))
+        && (!('discount_type' in data) || (data.discount_type in ['amount', 'percent']))
+        && (!('discount_value' in data) || isNonNegativeNumber(data.discount_value))
+        && (!('discount_amount' in data) || isNonNegativeNumber(data.discount_amount))
         && (!('internal_notes' in data) || isString(data.internal_notes));
     }
 

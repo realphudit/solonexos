@@ -391,5 +391,49 @@ describe.runIf(Boolean(EMULATOR_HOST))(
         }),
       );
     });
+
+    it('validates document discount fields and vat_price_mode in firestore.rules', async () => {
+      const uid = 'owner-discount-vat';
+      const caseA = createCaseASeed();
+      const baseDoc = {
+        ...caseA.documents[0],
+        doc_id: 'INV-DISC-RULES-01',
+        status: 'Draft',
+        subtotal_before_discount: 10000,
+        discount_type: 'percent',
+        discount_value: 10,
+        discount_amount: 1000,
+        gross_amount: 9000,
+        vat_rate: 0.07,
+        vat_price_mode: 'included',
+        vat_amount: 588.79,
+        grand_total: 9000,
+        wht_rate: 0.03,
+        wht_amount: 270,
+        net_receivable: 8730,
+      };
+
+      const ownerDb = testEnv.authenticatedContext(uid).firestore();
+
+      await assertSucceeds(
+        setDoc(doc(ownerDb, 'users', uid, 'documents', baseDoc.doc_id), baseDoc),
+      );
+
+      await assertFails(
+        setDoc(doc(ownerDb, 'users', uid, 'documents', 'INV-BAD-DISC'), {
+          ...baseDoc,
+          doc_id: 'INV-BAD-DISC',
+          discount_type: 'coupon',
+        }),
+      );
+
+      await assertFails(
+        setDoc(doc(ownerDb, 'users', uid, 'documents', 'INV-BAD-VATMODE'), {
+          ...baseDoc,
+          doc_id: 'INV-BAD-VATMODE',
+          vat_price_mode: 'custom',
+        }),
+      );
+    });
   },
 );

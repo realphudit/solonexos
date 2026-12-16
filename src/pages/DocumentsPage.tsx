@@ -226,6 +226,23 @@ export const DocumentsPage: React.FC = () => {
     : 0;
   const estInstNet = round2(payAmountGross - estInstWht);
 
+  if (modalOpen) {
+    return (
+      <DocumentFormModal
+        initialDoc={editingDoc}
+        defaultDocType={defaultDocType}
+        storageMode={storageMode}
+        existingDocIds={dataset.documents.map((d) => d.doc_id)}
+        customers={dataset.customers}
+        items={dataset.items}
+        settings={dataset.settings}
+        onClose={() => setModalOpen(false)}
+        onSave={saveDraftDocument}
+        onCashSale={cashSaleDocument}
+      />
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -576,20 +593,7 @@ export const DocumentsPage: React.FC = () => {
         </table>
       </div>
 
-      {modalOpen && (
-        <DocumentFormModal
-          initialDoc={editingDoc}
-          defaultDocType={defaultDocType}
-          storageMode={storageMode}
-          existingDocIds={dataset.documents.map((d) => d.doc_id)}
-          customers={dataset.customers}
-          items={dataset.items}
-          settings={dataset.settings}
-          onClose={() => setModalOpen(false)}
-          onSave={saveDraftDocument}
-          onCashSale={cashSaleDocument}
-        />
-      )}
+      {/* Documents Table close */}
 
       {/* Partial / Full Payment Modal */}
       {paymentModalDoc && payModalProgress && (

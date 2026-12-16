@@ -460,4 +460,149 @@ describe('Document Lifecycle, 1-Click QT->INV & Oversell Guard', () => {
     );
     expect(printViewSource).not.toContain('internal_notes');
   });
+
+  it('computes inline discount (amount & percent with clamping) and VAT 7% inclusive/exclusive modes accurately', () => {
+    const baseItems = [
+      {
+        item_id: 'SRV-01',
+        item_name: 'วางระบบ ERP',
+        qty: 1,
+        unit_price: 10700,
+        cost_price: 0,
+        line_total: 10700,
+      },
+    ];
+
+    // 1. VAT 7% Included (10,700 -> 10,000 pre-VAT + 700 VAT, WHT 3% = 300, Net = 10,400)
+    const vatIncDoc = recalculateDocumentTotals({
+      doc_id: 'INV-INC-01',
+      doc_type: 'INV',
+      date: '2027-02-10',
+      due_date: '2027-02-17',
+      customer_id: 'CUST-A01',
+      customer_name: 'ลูกค้าทดสอบ',
+      items: baseItems,
+      vat_rate: 0.07,
+      vat_price_mode: 'included',
+      wht_rate: 0.03,
+      gp_fee: 0,
+      shipping_cost: 0,
+      ad_spend: 0,
+      status: 'Draft',
+      paid_date: '',
+      stock_deducted: false,
+    });
+    expect(vatIncDoc.gross_amount).toBe(10000);
+    expect(vatIncDoc.vat_amount).toBe(700);
+    expect(vatIncDoc.grand_total).toBe(10700);
+    expect(vatIncDoc.wht_amount).toBe(300);
+    expect(vatIncDoc.net_receivable).toBe(10400);
+    expect(vatIncDoc.vat_price_mode).toBe('included');
+
+    // 2. Non-divisible VAT Included (1,000 -> 934.58 + 65.42 = 1,000.00)
+    const oddIncDoc = recalculateDocumentTotals({
+      doc_id: 'INV-INC-02',
+      doc_type: 'INV',
+      date: '2027-02-10',
+      due_date: '2027-02-17',
+      customer_id: 'CUST-A01',
+      customer_name: 'ลูกค้าทดสอบ',
+      items: [
+        {
+          item_id: 'SRV-01',
+          item_name: 'บริการด่วน',
+          qty: 1,
+          unit_price: 1000,
+          cost_price: 0,
+          line_total: 1000,
+        },
+      ],
+      vat_rate: 0.07,
+      vat_price_mode: 'included',
+      wht_rate: 0,
+      gp_fee: 0,
+      shipping_cost: 0,
+      ad_spend: 0,
+      status: 'Draft',
+      paid_date: '',
+      stock_deducted: false,
+    });
+    expect(oddIncDoc.gross_amount).toBe(934.58);
+    expect(oddIncDoc.vat_amount).toBe(65.42);
+    expect(oddIncDoc.grand_total).toBe(1000);
+    expect(oddIncDoc.net_receivable).toBe(1000);
+
+    // 3. Percentage discount + VAT Excluded + WHT
+    const pctDiscDoc = recalculateDocumentTotals({
+      doc_id: 'QT-DISC-01',
+      doc_type: 'QT',
+      date: '2027-02-10',
+      due_date: '2027-02-17',
+      customer_id: 'CUST-A01',
+      customer_name: 'ลูกค้าทดสอบ',
+      items: [
+        {
+          item_id: 'SRV-01',
+          item_name: 'บริการรายเดือน',
+          qty: 2,
+          unit_price: 5000,
+          cost_price: 0,
+          line_total: 10000,
+        },
+      ],
+      discount_type: 'percent',
+      discount_value: 10,
+      vat_rate: 0.07,
+      vat_price_mode: 'excluded',
+      wht_rate: 0.03,
+      gp_fee: 0,
+      shipping_cost: 0,
+      ad_spend: 0,
+      status: 'Submitted',
+      paid_date: '',
+      stock_deducted: false,
+    });
+    expect(pctDiscDoc.subtotal_before_discount).toBe(10000);
+    expect(pctDiscDoc.discount_amount).toBe(1000);
+    expect(pctDiscDoc.gross_amount).toBe(9000);
+    expect(pctDiscDoc.vat_amount).toBe(630);
+    expect(pctDiscDoc.grand_total).toBe(9630);
+    expect(pctDiscDoc.wht_amount).toBe(270);
+    expect(pctDiscDoc.net_receivable).toBe(9360);
+
+    // Convert QT -> INV preserves discount & vat_price_mode
+    const convertedInv = convertQuotationToInvoice(
+      pctDiscDoc,
+      'INV-DISC-01',
+      '2027-02-11',
+    );
+    expect(convertedInv.discount_type).toBe('percent');
+    expect(convertedInv.discount_value).toBe(10);
+    expect(convertedInv.discount_amount).toBe(1000);
+    expect(convertedInv.vat_price_mode).toBe('excluded');
+    expect(convertedInv.net_receivable).toBe(9360);
+
+    // 4. Fixed amount discount clamping (> subtotal) and percentage clamping (> 100%)
+    const clampedAmt = recalculateDocumentTotals({
+      ...pctDiscDoc,
+      discount_type: 'amount',
+      discount_value: 999999,
+      vat_rate: 0,
+      wht_rate: 0,
+    });
+    expect(clampedAmt.discount_amount).toBe(10000);
+    expect(clampedAmt.gross_amount).toBe(0);
+    expect(clampedAmt.net_receivable).toBe(0);
+
+    const clampedPct = recalculateDocumentTotals({
+      ...pctDiscDoc,
+      discount_type: 'percent',
+      discount_value: 150,
+      vat_rate: 0,
+      wht_rate: 0,
+    });
+    expect(clampedPct.discount_value).toBe(100);
+    expect(clampedPct.discount_amount).toBe(10000);
+    expect(clampedPct.gross_amount).toBe(0);
+  });
 });
