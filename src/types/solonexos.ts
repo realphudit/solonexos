@@ -22,7 +22,7 @@ export interface WorkspaceMember {
 }
 
 export type StorageMode = 'demo' | 'live';
-export type DemoCaseKey = 'caseA' | 'caseB';
+export type DemoCaseKey = 'caseA' | 'caseB' | 'myShop';
 export interface PeriodFilter {
   type: 'all' | 'year' | 'month';
   value?: string;

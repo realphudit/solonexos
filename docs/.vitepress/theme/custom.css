@@ -1,0 +1,334 @@
+:root {
+  --vp-font-family-base: 'IBM Plex Sans Thai', -apple-system, BlinkMacSystemFont, 'Segoe UI',
+    sans-serif;
+  --vp-font-family-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+
+  --vp-c-brand-1: #0f766e;
+  --vp-c-brand-2: #059669;
+  --vp-c-brand-3: #1b365d;
+  --vp-c-brand-soft: rgba(15, 118, 110, 0.12);
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #1b365d 20%, #0f766e 70%, #059669 100%);
+  --vp-home-hero-image-background-image: radial-gradient(
+    circle,
+    rgba(15, 118, 110, 0.22) 0%,
+    rgba(27, 54, 93, 0.08) 60%,
+    transparent 80%
+  );
+  --vp-home-hero-image-filter: blur(42px);
+}
+
+.dark {
+  --vp-c-brand-1: #2dd4bf;
+  --vp-c-brand-2: #10b981;
+  --vp-c-brand-3: #0f766e;
+  --vp-c-brand-soft: rgba(45, 212, 191, 0.16);
+  --vp-home-hero-name-background: linear-gradient(120deg, #93c5fd 15%, #2dd4bf 70%, #34d399 100%);
+}
+
+html,
+body {
+  font-family: var(--vp-font-family-base);
+}
+
+.vp-doc p,
+.vp-doc li {
+  line-height: 1.78;
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  letter-spacing: -0.01em;
+}
+
+.vp-doc img {
+  border-radius: 12px;
+  border: 1px solid var(--vp-c-divider);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+  margin: 1.1rem auto;
+  display: block;
+}
+
+.dark .vp-doc img {
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+/* Badges */
+.human-verify-badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 9999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #92400e;
+  background-color: #fef3c7;
+  border: 1px solid #f59e0b;
+  vertical-align: middle;
+  margin-left: 6px;
+}
+
+.dark .human-verify-badge {
+  color: #fde68a;
+  background-color: rgba(217, 119, 6, 0.25);
+  border-color: #d97706;
+}
+
+/* State-machine flow cards */
+.flow-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 1.25rem 0;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-divider);
+}
+
+.flow-node {
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--vp-c-bg);
+  border: 1.5px solid var(--vp-c-brand-1);
+  font-weight: 600;
+  font-size: 0.9rem;
+  line-height: 1.35;
+}
+
+.flow-node small {
+  display: block;
+  font-weight: 400;
+  font-size: 0.76rem;
+  color: var(--vp-c-text-2);
+}
+
+.flow-node.warn {
+  border-color: #d97706;
+}
+
+.flow-node.danger {
+  border-color: #dc2626;
+}
+
+.flow-node.navy {
+  border-color: #1b365d;
+  background: #1b365d;
+  color: #ffffff;
+}
+
+.flow-node.navy small {
+  color: #cbd5e1;
+}
+
+.flow-arrow {
+  font-weight: 700;
+  color: var(--vp-c-brand-1);
+  font-size: 1.15rem;
+}
+
+/* Home page showcase blocks */
+.home-section {
+  max-width: 1152px;
+  margin: 2.5rem auto 0;
+  padding: 0 24px;
+}
+
+.home-section-title {
+  font-size: 1.5rem;
+  font-weight: 700;
+  text-align: center;
+  color: var(--vp-c-text-1);
+  margin: 0 0 0.5rem;
+}
+
+.home-section-sub {
+  text-align: center;
+  color: var(--vp-c-text-2);
+  margin: 0 0 1.5rem;
+  font-size: 0.98rem;
+}
+
+.home-hero-preview {
+  max-width: 1020px;
+  margin: 0 auto;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--vp-c-divider);
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.14);
+}
+
+.home-hero-preview img {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.journey-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.journey-card {
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-divider);
+  border-top: 4px solid var(--vp-c-brand-1);
+  border-radius: 12px;
+  padding: 20px;
+}
+
+.journey-card.navy {
+  border-top-color: #1b365d;
+}
+
+.journey-card.amber {
+  border-top-color: #d97706;
+}
+
+.journey-card .day-tag {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--vp-c-brand-1);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.journey-card h3 {
+  margin: 6px 0 8px;
+  font-size: 1.08rem;
+  font-weight: 700;
+}
+
+.journey-card p {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--vp-c-text-2);
+  line-height: 1.65;
+}
+
+.diprom-banner {
+  background: linear-gradient(135deg, #1b365d 0%, #0f766e 100%);
+  color: #ffffff;
+  border-radius: 16px;
+  padding: 28px 32px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.diprom-banner h3 {
+  margin: 0 0 6px;
+  font-size: 1.25rem;
+  color: #ffffff;
+}
+
+.diprom-banner p {
+  margin: 0;
+  color: #e2e8f0;
+  font-size: 0.95rem;
+  max-width: 680px;
+  line-height: 1.65;
+}
+
+.diprom-banner a.banner-btn {
+  display: inline-block;
+  background: #ffffff;
+  color: #1b365d;
+  font-weight: 700;
+  font-size: 0.92rem;
+  padding: 10px 20px;
+  border-radius: 9999px;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: transform 0.15s ease;
+}
+
+.diprom-banner a.banner-btn:hover {
+  transform: translateY(-1px);
+}
+
+.quick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.quick-link-card {
+  display: block;
+  text-decoration: none !important;
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  padding: 14px 16px;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.quick-link-card:hover {
+  border-color: var(--vp-c-brand-1);
+  transform: translateY(-2px);
+}
+
+.quick-link-card strong {
+  display: block;
+  color: var(--vp-c-text-1);
+  font-size: 0.95rem;
+  margin-bottom: 4px;
+}
+
+.quick-link-card span {
+  font-size: 0.84rem;
+  color: var(--vp-c-text-2);
+}
+
+/* Team cards */
+.team-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin: 1.25rem 0;
+}
+
+.team-card {
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-divider);
+  border-top: 4px solid var(--vp-c-brand-1);
+  border-radius: 12px;
+  padding: 18px;
+}
+
+.team-card.navy {
+  border-top-color: #1b365d;
+}
+
+.team-card.amber {
+  border-top-color: #d97706;
+}
+
+.team-card h4 {
+  margin: 0 0 4px;
+  font-size: 1.05rem;
+}
+
+.team-card .role {
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: var(--vp-c-brand-1);
+  margin-bottom: 8px;
+}
+
+.team-card p {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.65;
+  color: var(--vp-c-text-2);
+}

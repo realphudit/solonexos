@@ -31,6 +31,7 @@ import {
   defaultErpNextConfig,
 } from '../domain/erpnextExporter';
 import { formatThb } from '../domain/formatters';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import type { Customer, Item, LedgerEntry } from '../types/solonexos';
 
 type CsvEntity = 'customers' | 'items' | 'ledger';
@@ -66,7 +67,16 @@ function downloadBinaryFile(filename: string, bytes: Uint8Array): void {
 }
 
 export const CsvBridgePage: React.FC = () => {
-  const { dataset, importCustomers, importItems, importLedger } = useSoloNex();
+  const {
+    dataset,
+    importCustomers,
+    importItems,
+    importLedger,
+    exportSnapshotJson,
+    restoreSnapshotJson,
+    storageMode,
+    demoCase,
+  } = useSoloNex();
   const [targetType, setTargetType] = useState<CsvEntity>('customers');
   const [parseError, setParseError] = useState<string | null>(null);
   const [parsedCustomers, setParsedCustomers] = useState<Customer[] | null>(
@@ -76,6 +86,19 @@ export const CsvBridgePage: React.FC = () => {
   const [parsedLedger, setParsedLedger] = useState<LedgerEntry[] | null>(null);
   const [selectedFileName, setSelectedFileName] = useState<string>('');
   const [importing, setImporting] = useState(false);
+  const [pendingSnapshotRaw, setPendingSnapshotRaw] = useState<string | null>(null);
+  const [pendingSnapshotName, setPendingSnapshotName] = useState<string>('');
+
+  const handleSnapshotFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const text = await file.text();
+    setPendingSnapshotName(file.name);
+    setPendingSnapshotRaw(text);
+  };
 
   // ERPNext v15 Exporter Configuration
   const [erpCfg, setErpCfg] = useState(() => defaultErpNextConfig(dataset));
@@ -554,6 +577,79 @@ export const CsvBridgePage: React.FC = () => {
           </table>
         </div>
       </section>
+
+      {/* Full JSON Snapshot Backup / Restore */}
+      <section className="bg-white rounded-xl border border-emerald-200 p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Archive className="w-5 h-5 text-emerald-700" />
+            <div>
+              <h3 className="font-heading font-bold text-base text-brand-navy">
+                สำรอง &amp; กู้คืนข้อมูลทั้งระบบ (JSON Snapshot Backup / Restore)
+              </h3>
+              <p className="text-xs text-slate-500">
+                บันทึกการตั้งค่าร้าน, ลูกค้า, สินค้า, เอกสาร QT/INV/CN, สมุดบัญชี และประวัติสต็อกทั้งหมดเป็นไฟล์เดียว ({' '}
+                <code className="font-mono">
+                  {storageMode === 'live'
+                    ? 'Firebase Live'
+                    : demoCase === 'myShop'
+                      ? 'ร้านของฉัน (ว่าง)'
+                      : demoCase === 'caseB'
+                        ? 'Case B'
+                        : 'Case A'}
+                </code>{' '}
+                ) เพื่อย้ายเครื่องหรือเก็บสำรองก่อนรีเซ็ต
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={exportSnapshotJson}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 shadow-sm transition"
+            >
+              <Download className="w-4 h-4" />
+              ดาวน์โหลดไฟล์สำรอง (.json)
+            </button>
+            <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-700 text-emerald-800 bg-emerald-50 text-xs font-semibold cursor-pointer hover:bg-emerald-100 transition">
+              <Upload className="w-4 h-4" />
+              <span>กู้คืนจากไฟล์สำรอง (.json)</span>
+              <input
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => void handleSnapshotFileChange(e)}
+                className="hidden"
+              />
+            </label>
+          </div>
+        </div>
+        <div className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-950 flex items-start gap-2">
+          <Info className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+          <span>
+            แนะนำสำหรับ Day 3: เมื่อทดลองสร้างข้อมูลในแท็บ <strong>&ldquo;ร้านของฉัน (ว่าง)&rdquo;</strong> แล้วให้กดดาวน์โหลดไฟล์สำรอง <code className="font-mono">.json</code> เก็บไว้เสมอ เพื่อให้เปิดต่อบนเครื่องอื่นหรือส่งให้ทีมผู้เชี่ยวชาญนำขึ้นระบบ Cloud ได้ในช่วง Consulting
+          </span>
+        </div>
+      </section>
+
+      <ConfirmDialog
+        open={pendingSnapshotRaw !== null}
+        title="ยืนยันกู้คืนข้อมูลจากไฟล์สำรอง JSON"
+        message={`กำลังจะแทนที่ข้อมูลทั้งหมดในพื้นที่ทำงานปัจจุบันด้วยไฟล์ "${pendingSnapshotName}" — ต้องการดำเนินการต่อหรือไม่?`}
+        confirmLabel="กู้คืนข้อมูลทันที"
+        variant="danger"
+        onCancel={() => {
+          setPendingSnapshotRaw(null);
+          setPendingSnapshotName('');
+        }}
+        onConfirm={async () => {
+          const raw = pendingSnapshotRaw;
+          setPendingSnapshotRaw(null);
+          setPendingSnapshotName('');
+          if (raw) {
+            await restoreSnapshotJson(raw);
+          }
+        }}
+      />
     </div>
   );
 };

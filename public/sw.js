@@ -42,6 +42,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
   if (SKIP_HOSTS.has(url.hostname)) return;
+  if (/\/docs(\/|$)/.test(url.pathname)) return;
 
   if (
     url.hostname === 'fonts.googleapis.com' ||

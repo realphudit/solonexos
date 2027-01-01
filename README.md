@@ -1,7 +1,19 @@
 # SoloNexOS — Solo Operating System & Mini ERP
 
 > **ระบบบริหารจัดการธุรกิจและมินิ ERP สำหรับผู้ประกอบการรายเดี่ยว (Solopreneur)**  
-> สถาปัตยกรรม **Clean-Room** แรงบันดาลใจจากแนวคิด DocType, Submittable Document (`Draft → Submitted → Paid / Cancelled`) และ Audit Ledger ของ **ERPNext** — พัฒนาใหม่ทั้งหมดด้วย TypeScript + React เพื่อรันฟรี 100% บน **Firebase Spark Plan (ไม่ต้องผูกบัตรเครดิต)**
+> สถาปัตยกรรม **Clean-Room** แรงบันดาลใจจากแนวคิด DocType, Submittable Document (`Draft → Submitted → Partial → Paid / CN / Cancelled`) และ Audit Ledger ของ **ERPNext** — พัฒนาใหม่ทั้งหมดด้วย TypeScript + React เพื่อรันฟรี 100% บน **Firebase Spark Plan (ไม่ต้องผูกบัตรเครดิต)**
+
+| ลิงก์ด่วน (Quick Links) | รายละเอียด |
+| :--- | :--- |
+| **[เปิดใช้งาน SoloNexOS (Live Web App / PWA)](https://realphudit.github.io/solonexos/)** | ทดลอง Case A, Case B หรือใช้แท็บ **`ร้านของฉัน (ว่าง)`** ฟรีทันที |
+| **[คู่มือการใช้งานฉบับเต็ม (Thai Docs Website)](https://realphudit.github.io/solonexos/docs/)** | เว็บคู่มือ VitePress ภาษาไทยพร้อมภาพหน้าจอจริง ค้นหาได้ ตั้งแต่ติดตั้งจนถึง AI Copilot |
+| **[โครงการ DIPROM Solopreneur 2570 (ศภ.5 ขอนแก่น)](https://realphudit.github.io/solonexos/docs/about/team-and-consulting.html)** | หลักสูตรนำร่องรุ่นแรกของประเทศไทย (11–13 มกราคม 2570) & ทีมวิทยากรที่ปรึกษา |
+
+### ไฮไลต์ล่าสุดสำหรับการฝึกอบรมและใช้งานจริง
+- **3 พื้นที่ทำงานแยกขาด:** `Case A (บริการ)` · `Case B (ค้าขาย/สต็อก)` · **`ร้านของฉัน (ว่าง)`** พร้อมปุ่ม `Reset Demo` vs `ล้างข้อมูลร้านของฉัน`
+- **สำรอง & กู้คืนทั้งระบบ (`.json` Snapshot):** Export/Import ข้อมูลทั้งร้านเป็นไฟล์เดียวในคลิกเดียวสำหรับย้ายเครื่อง
+- **รองรับ 50 ทวิ ขาจ่าย (Outsource):** เปิดสวิตช์ในหน้า Settings เพื่อบันทึกและพิมพ์หนังสือรับรอง **50 ทวิ ขนาด A4** เมื่อจ้างฟรีแลนซ์/นิติบุคคล
+- **ปุ่มลัด `คู่มือใช้งานฉบับเต็ม` ใน Sidebar:** เปิดเว็บคู่มือจากในแอปได้ทันที
 
 ---
 
@@ -68,6 +80,11 @@ npm run build
 
 # 4. สร้างไฟล์เดี่ยว Offline USB Kit (dist-offline/index.html — ฟีเจอร์ครบ P0+P1+P2)
 npm run build:offline
+
+# 5. รัน/สร้างเว็บคู่มือภาษาไทย VitePress (docs/)
+npm run docs:dev        # ดูตัวอย่างคู่มือแบบ Live Reload
+npm run docs:build      # สร้างเว็บคู่มือลง docs/.vitepress/dist
+npm run build:pages     # รวม App (dist/) + Docs (dist/docs/) สำหรับ Deploy GitHub Pages
 ```
 
 ### Installable PWA & Offline USB Kit (สำหรับการฝึกอบรมและใช้งานจริง)

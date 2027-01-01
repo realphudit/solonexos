@@ -1,7 +1,9 @@
 import React from 'react';
 import {
+  BookMarked,
   BookOpen,
   Calculator,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   LayoutDashboard,
@@ -166,6 +168,28 @@ export const Sidebar: React.FC<{ onNavigate?: () => void }> = ({
           );
         })}
       </nav>
+
+      <div className="px-3 pb-3">
+        <a
+          href="https://realphudit.github.io/solonexos/docs/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-white/10 hover:bg-brand-emerald/25 border border-white/15 text-white transition"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <BookMarked className="w-4 h-4 text-emerald-300 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold leading-tight truncate">
+                คู่มือใช้งานฉบับเต็ม
+              </div>
+              <div className="text-[10px] text-slate-300 truncate">
+                วิธีติดตั้ง · ภาษี · Firebase Spark
+              </div>
+            </div>
+          </div>
+          <ExternalLink className="w-3.5 h-3.5 text-emerald-300 shrink-0 ml-2" />
+        </a>
+      </div>
 
       <div className="p-4 border-t border-white/10 text-[11px] text-slate-300 space-y-1">
         <div className="font-semibold text-emerald-300">

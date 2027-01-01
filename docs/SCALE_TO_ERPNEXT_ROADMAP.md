@@ -18,8 +18,8 @@
 
 อย่า Over-Build ให้ผู้ประกอบการแบกต้นทุนซอฟต์แวร์ตั้งแต่ยังไม่จำเป็น — ให้ย้ายขั้นเมื่อเจอ **Hard Triggers** เหล่านี้เท่านั้น:
 
-1. **ต้องการ Webhook แบบอัตโนมัติ (Shopee/TikTok/LINE OA/ตรวจสลิปธนาคาร API)** หรือต้องอัปโหลดไฟล์ PDF/สลิปขึ้น Cloud (`firebase/storage` + `Cloud Functions`) → อัปเกรด `Firebase Spark` เป็น **Blaze** หรือเขียน Adapter ตัวใหม่ `SupabaseAdapter implements StorageAdapter` ภายใต้สัญญาใน [src/services/storageAdapter.ts](../src/services/storageAdapter.ts) โดย **ไม่ต้องแก้ Domain Logic ใน `src/domain/*`**
-2. **มีหลายคลังสินค้า (Multi-Warehouse), ผลิตสินค้าแบบ BOM หลายชั้น, Batch/Lot FEFO, หรือปิดงบการเงิน/Double-Entry GL เต็มรูปในองค์กร** → ใช้ **ERPNext v15 Bundle Exporter** ใน [src/domain/erpnextExporter.ts](../src/domain/erpnextExporter.ts) ย้ายขึ้น ERPNext v15 + โมดูลภาษีไทย (`erpnext_thailand`)
+1. **ต้องการ Webhook แบบอัตโนมัติ (Shopee/TikTok/LINE OA/ตรวจสลิปธนาคาร API)** หรือต้องอัปโหลดไฟล์ PDF/สลิปขึ้น Cloud (`firebase/storage` + `Cloud Functions`) → อัปเกรด `Firebase Spark` เป็น **Blaze** หรือเขียน Adapter ตัวใหม่ `SupabaseAdapter implements StorageAdapter` ภายใต้สัญญาใน [src/services/storageAdapter.ts](https://github.com/realphudit/solonexos/blob/main/src/services/storageAdapter.ts) โดย **ไม่ต้องแก้ Domain Logic ใน `src/domain/*`**
+2. **มีหลายคลังสินค้า (Multi-Warehouse), ผลิตสินค้าแบบ BOM หลายชั้น, Batch/Lot FEFO, หรือปิดงบการเงิน/Double-Entry GL เต็มรูปในองค์กร** → ใช้ **ERPNext v15 Bundle Exporter** ใน [src/domain/erpnextExporter.ts](https://github.com/realphudit/solonexos/blob/main/src/domain/erpnextExporter.ts) ย้ายขึ้น ERPNext v15 + โมดูลภาษีไทย (`erpnext_thailand`)
 
 ---
 

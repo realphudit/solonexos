@@ -35,3 +35,6 @@ jobs:
 
       - name: Build production SPA bundle
         run: npm run build
+
+      - name: Build VitePress documentation
+        run: npm run docs:build

@@ -34,6 +34,11 @@ import {
   ROLE_LABELS_TH,
   type Permission,
 } from '../domain/rbac';
+import {
+  buildSnapshotFilename,
+  buildSnapshotJson,
+  parseSnapshotJson,
+} from '../domain/snapshot';
 import { createCaseASeed, getSeedDataset } from '../seed';
 import {
   clearRuntimeFirebaseConfig,
@@ -154,6 +159,8 @@ interface SoloNexContextValue {
   importItems: (rows: Item[]) => Promise<number | null>;
   importLedger: (rows: LedgerEntry[]) => Promise<number | null>;
   resetDemoToSeed: () => Promise<void>;
+  exportSnapshotJson: () => void;
+  restoreSnapshotJson: (rawJson: string) => Promise<boolean>;
   seedLiveCloudFromCase: (key: DemoCaseKey) => Promise<boolean>;
 }
 
@@ -162,7 +169,9 @@ const SoloNexContext = createContext<SoloNexContextValue | null>(null);
 function readInitialDemoCase(): DemoCaseKey {
   if (typeof window === 'undefined') return 'caseA';
   const saved = window.localStorage.getItem(DEMO_CASE_PREF_KEY);
-  return saved === 'caseB' ? 'caseB' : 'caseA';
+  if (saved === 'caseB') return 'caseB';
+  if (saved === 'myShop') return 'myShop';
+  return 'caseA';
 }
 
 function readInitialStorageMode(): StorageMode {
@@ -1070,8 +1079,79 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'demo');
     setDataset(seed);
     setPeriodFilter({ type: 'all' });
-    notify('success', 'รีเซ็ตข้อมูลจำลองกลับเป็นค่าเริ่มต้นตรงตามคู่มือแล้ว');
+    notify(
+      'success',
+      demoCase === 'myShop'
+        ? 'ล้างข้อมูลร้านของฉันเป็นค่าว่างเรียบร้อยแล้ว'
+        : 'รีเซ็ตข้อมูลจำลองกลับเป็นค่าเริ่มต้นตรงตามคู่มือแล้ว',
+    );
   }, [demoCase, notify]);
+
+  const exportSnapshotJson = useCallback(() => {
+    const current = dataset ?? getSeedDataset(demoCase);
+    const workspace = storageMode === 'live' ? 'live' : demoCase;
+    const filename = buildSnapshotFilename(storageMode, demoCase, getTodayYmd());
+    const content = buildSnapshotJson(current, workspace);
+    const blob = new Blob([content], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    notify('success', `ดาวน์โหลดไฟล์สำรอง ${filename} เรียบร้อยแล้ว`);
+  }, [dataset, demoCase, notify, storageMode]);
+
+  const restoreSnapshotJson = useCallback(
+    async (rawJson: string): Promise<boolean> => {
+      let snapshotDataset: SoloNexDataset;
+      try {
+        snapshotDataset = parseSnapshotJson(rawJson);
+      } catch (err) {
+        notify(
+          'error',
+          err instanceof Error ? err.message : 'ไม่สามารถอ่านไฟล์สำรอง JSON ได้',
+        );
+        return false;
+      }
+
+      if (!activeAdapter) {
+        notify('error', 'กรุณาเข้าสู่ระบบ Firebase หรือสลับกลับ Demo Mode ก่อนกู้คืนข้อมูล');
+        return false;
+      }
+
+      setMutating(true);
+      try {
+        assertPermission(activeRole, 'csv:import', 'กู้คืนข้อมูลจากไฟล์สำรอง JSON');
+        const nextDataset: SoloNexDataset = {
+          ...snapshotDataset,
+          settings: {
+            ...snapshotDataset.settings,
+            updatedAt: new Date().toISOString(),
+          },
+        };
+        await activeAdapter.replaceWithSeed(nextDataset);
+        setDataset(nextDataset);
+        setPeriodFilter({ type: 'all' });
+        notify(
+          'success',
+          `กู้คืนข้อมูล "${nextDataset.settings.shopName}" สำเร็จ (${nextDataset.customers.length} ลูกค้า · ${nextDataset.items.length} สินค้า · ${nextDataset.documents.length} เอกสาร)`,
+        );
+        return true;
+      } catch (err) {
+        notify(
+          'error',
+          err instanceof Error ? err.message : 'กู้คืนข้อมูลไม่สำเร็จ',
+        );
+        return false;
+      } finally {
+        setMutating(false);
+      }
+    },
+    [activeAdapter, activeRole, notify],
+  );
 
   const seedLiveCloudFromCase = useCallback(
     async (key: DemoCaseKey): Promise<boolean> => {
@@ -1103,9 +1183,11 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
         window.localStorage.setItem(STORAGE_MODE_PREF_KEY, 'live');
         setDataset(liveSeed);
         setPeriodFilter({ type: 'all' });
+        const caseLabel =
+          key === 'caseA' ? 'Case A' : key === 'caseB' ? 'Case B' : 'ร้านของฉัน (ว่าง)';
         notify(
           'success',
-          `อัปโหลดข้อมูลตัวอย่าง ${key === 'caseA' ? 'Case A' : 'Case B'} ขึ้น Cloud Firestore สำเร็จ`,
+          `อัปโหลดข้อมูล ${caseLabel} ขึ้น Cloud Firestore สำเร็จ`,
         );
         return true;
       } catch (err) {
@@ -1184,6 +1266,8 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     importItems,
     importLedger,
     resetDemoToSeed,
+    exportSnapshotJson,
+    restoreSnapshotJson,
     seedLiveCloudFromCase,
   };
 

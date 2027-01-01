@@ -151,15 +151,31 @@ export const Topbar: React.FC<{ onToggleMobileMenu: () => void }> = ({
                   >
                     Case B: สินค้า/สต็อก (คุณแพร)
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => switchDemoCase('myShop')}
+                    className={`px-2.5 py-1.5 rounded-md font-medium transition ${
+                      demoCase === 'myShop'
+                        ? 'bg-emerald-700 text-white shadow-sm'
+                        : 'text-emerald-800 hover:text-emerald-950'
+                    }`}
+                    title="พื้นที่ทำงานว่างแยกต่างหากสำหรับกรอกข้อมูลร้านจริงของคุณ (ไม่กระทบ Case A/B)"
+                  >
+                    ร้านของฉัน (ว่าง)
+                  </button>
                 </div>
                 <button
                   type="button"
                   onClick={() => setConfirmResetOpen(true)}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-100"
-                  title="รีเซ็ตข้อมูลจำลองกลับสู่ค่าตั้งต้น"
+                  title={
+                    demoCase === 'myShop'
+                      ? 'ล้างข้อมูลในแท็บร้านของฉันให้กลับเป็นค่าว่าง'
+                      : 'รีเซ็ตข้อมูลจำลองกลับสู่ค่าตั้งต้น'
+                  }
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  Reset Demo
+                  {demoCase === 'myShop' ? 'ล้างข้อมูลร้านของฉัน' : 'Reset Demo'}
                 </button>
               </>
             )}
@@ -200,13 +216,23 @@ export const Topbar: React.FC<{ onToggleMobileMenu: () => void }> = ({
 
       <ConfirmDialog
         open={confirmResetOpen}
-        title="ยืนยันรีเซ็ตข้อมูล Demo"
-        message={`ข้อมูลที่คุณแก้ไขหรือสร้างไว้ใน ${
-          demoCase === 'caseA'
-            ? 'Demo Case A (KKN Solo Studio)'
-            : 'Demo Case B (Isan Craft & Snack)'
-        } จะถูกรีเซ็ตกลับเป็นข้อมูลตั้งต้นตรงตามคู่มือ ต้องการดำเนินการต่อหรือไม่?`}
-        confirmLabel="รีเซ็ตกลับค่าเริ่มต้น"
+        title={
+          demoCase === 'myShop'
+            ? 'ยืนยันล้างข้อมูลร้านของฉัน'
+            : 'ยืนยันรีเซ็ตข้อมูล Demo'
+        }
+        message={
+          demoCase === 'myShop'
+            ? 'ข้อมูลทั้งหมดในแท็บ "ร้านของฉัน (ว่าง)" จะถูกล้างกลับเป็นร้านเปล่า เพื่อเริ่มต้นกรอกข้อมูลใหม่ (ข้อมูลตัวอย่าง Case A และ Case B จะไม่ถูกกระทบ) แนะนำให้สำรองไฟล์ .json ที่หน้า CSV Bridge ก่อนล้าง — ต้องการดำเนินการต่อหรือไม่?'
+            : `ข้อมูลที่คุณแก้ไขหรือสร้างไว้ใน ${
+                demoCase === 'caseA'
+                  ? 'Demo Case A (KKN Solo Studio)'
+                  : 'Demo Case B (Isan Craft & Snack)'
+              } จะถูกรีเซ็ตกลับเป็นข้อมูลตั้งต้นตรงตามคู่มือ ต้องการดำเนินการต่อหรือไม่?`
+        }
+        confirmLabel={
+          demoCase === 'myShop' ? 'ล้างข้อมูลเป็นค่าว่าง' : 'รีเซ็ตกลับค่าเริ่มต้น'
+        }
         variant="danger"
         onCancel={() => setConfirmResetOpen(false)}
         onConfirm={async () => {
