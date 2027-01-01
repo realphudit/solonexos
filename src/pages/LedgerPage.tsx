@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, Printer, Trash2, X } from 'lucide-react';
+import { Plus, Printer, Search, Trash2, X } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
 import {
   getTodayYmd,
@@ -8,6 +8,7 @@ import {
 } from '../domain/calculations';
 import { generateNextId, stripUndefined } from '../domain/documentLifecycle';
 import { formatThaiDate, formatThb } from '../domain/formatters';
+import { filterLedgerEntries } from '../domain/searchFilters';
 import {
   generateNextWhtCertNo,
   WHT_OUTBOUND_INCOME_TYPES,
@@ -39,6 +40,9 @@ export const LedgerPage: React.FC = () => {
     triggerPrintWht,
   } = useSoloNex();
   const [filterType, setFilterType] = useState<'ALL' | LedgerType>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
   const [showAdd, setShowAdd] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<LedgerEntry | null>(null);
@@ -59,6 +63,7 @@ export const LedgerPage: React.FC = () => {
   const [hasInputVat, setHasInputVat] = useState(false);
   const [inputVatAmount, setInputVatAmount] = useState<number>(0);
   const [taxInvoiceNo, setTaxInvoiceNo] = useState('');
+  const [selectedVendorId, setSelectedVendorId] = useState('');
   const [vendorName, setVendorName] = useState('');
   const [vendorTaxId, setVendorTaxId] = useState('');
   const [vendorAddress, setVendorAddress] = useState('');
@@ -88,13 +93,30 @@ export const LedgerPage: React.FC = () => {
       b.date.localeCompare(a.date) || b.entry_id.localeCompare(a.entry_id),
   );
 
-  const filtered = sortedLedger.filter((e) => {
+  const visibleLedger = sortedLedger.filter((e) => {
     const isCreditNote = e.doc_ref.startsWith('CN-');
     if (!isCreditNote && isSyntheticSummaryExpense(e, recognizedDocIds)) {
       return false;
     }
-    return filterType === 'ALL' || e.type === filterType;
+    return true;
   });
+
+  const filtered = filterLedgerEntries(visibleLedger, {
+    type: filterType,
+    searchQuery,
+    dateFrom,
+    dateTo,
+  });
+
+  const hasActiveSearchOrDate = Boolean(
+    searchQuery.trim() || dateFrom || dateTo,
+  );
+  const filteredIncomeSubtotal = filtered
+    .filter((e) => e.type === 'INCOME')
+    .reduce((s, e) => s + e.amount, 0);
+  const filteredExpenseSubtotal = filtered
+    .filter((e) => e.type === 'EXPENSE')
+    .reduce((s, e) => s + e.amount, 0);
 
   const totalIncome = dataset.ledger
     .filter((e) => e.type === 'INCOME')
@@ -128,6 +150,7 @@ export const LedgerPage: React.FC = () => {
     setHasInputVat(false);
     setInputVatAmount(0);
     setTaxInvoiceNo('');
+    setSelectedVendorId('');
     setVendorName('');
     setVendorTaxId('');
     setVendorAddress('');
@@ -137,6 +160,28 @@ export const LedgerPage: React.FC = () => {
     setWhtRate(0.03);
     setWhtAmount(0);
     setWhtCertNo('');
+  };
+
+  const vendorContacts = dataset.customers.filter(
+    (c) => c.contact_role === 'vendor' || c.contact_role === 'both',
+  );
+  const otherContacts = dataset.customers.filter(
+    (c) => c.contact_role !== 'vendor' && c.contact_role !== 'both',
+  );
+
+  const handlePickVendorContact = (contactId: string) => {
+    setSelectedVendorId(contactId);
+    const contact = dataset.customers.find((c) => c.customer_id === contactId);
+    if (!contact) return;
+    setVendorName(contact.name);
+    setVendorTaxId(contact.tax_id || '');
+    setVendorAddress(contact.address?.trim() || contact.province || '');
+    const taxDigits = (contact.tax_id ?? '').replace(/\D/g, '');
+    setWhtFormType(
+      contact.customer_type === 'B2B' || taxDigits.startsWith('0')
+        ? 'PND53'
+        : 'PND3',
+    );
   };
 
   const handleOpenAdd = () => {
@@ -267,26 +312,109 @@ export const LedgerPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Filter */}
-      <div className="flex gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-sm text-xs">
-        {[
-          { id: 'ALL', label: 'ทั้งหมด' },
-          { id: 'INCOME', label: 'เฉพาะรายรับ (INCOME)' },
-          { id: 'EXPENSE', label: 'เฉพาะรายจ่าย (EXPENSE)' },
-        ].map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            onClick={() => setFilterType(f.id as 'ALL' | LedgerType)}
-            className={`px-3 py-1.5 rounded-lg font-semibold ${
-              filterType === f.id
-                ? 'bg-brand-navy text-white'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            {f.label}
-          </button>
-        ))}
+      {/* Filter & Search Bar */}
+      <div className="bg-white p-2.5 rounded-xl border border-slate-200 shadow-sm text-xs space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            { id: 'ALL', label: `ทั้งหมด (${visibleLedger.length})` },
+            {
+              id: 'INCOME',
+              label: `เฉพาะรายรับ (${visibleLedger.filter((e) => e.type === 'INCOME').length})`,
+            },
+            {
+              id: 'EXPENSE',
+              label: `เฉพาะรายจ่าย (${visibleLedger.filter((e) => e.type === 'EXPENSE').length})`,
+            },
+          ].map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setFilterType(f.id as 'ALL' | LedgerType)}
+              className={`px-3 py-1.5 rounded-lg font-semibold ${
+                filterType === f.id
+                  ? 'bg-brand-navy text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+          <span className="ml-auto text-[11px] font-semibold text-slate-500">
+            แสดง {filtered.length} / {visibleLedger.length} รายการ
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+          <div className="relative flex-1 min-w-[210px]">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ค้นหารหัส, หมวดหมู่, รายละเอียด, เลขใบกำกับ, ผู้ขาย, เลข 50 ทวิ..."
+              className="w-full rounded-lg border border-slate-300 pl-8 pr-8 py-1.5"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                aria-label="ล้างคำค้นหา"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-500">วันที่:</span>
+            <input
+              type="date"
+              aria-label="วันที่เริ่มต้น"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+            />
+            <span className="text-slate-400">-</span>
+            <input
+              type="date"
+              aria-label="วันที่สิ้นสุด"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5"
+            />
+          </div>
+          {(hasActiveSearchOrDate || filterType !== 'ALL') && (
+            <button
+              type="button"
+              onClick={() => {
+                setFilterType('ALL');
+                setSearchQuery('');
+                setDateFrom('');
+                setDateTo('');
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100 font-semibold"
+            >
+              ล้างตัวกรอง
+            </button>
+          )}
+        </div>
+
+        {hasActiveSearchOrDate && (
+          <div className="text-[11px] text-slate-600 flex flex-wrap gap-4 pt-1 border-t border-slate-100">
+            <span>
+              ยอดรวมตามตัวกรอง — รายรับ:{' '}
+              <strong className="text-brand-emerald">
+                +฿{formatThb(filteredIncomeSubtotal)}
+              </strong>
+            </span>
+            <span>
+              รายจ่าย:{' '}
+              <strong className="text-rose-600">
+                -฿{formatThb(filteredExpenseSubtotal)}
+              </strong>
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Table */}
@@ -306,7 +434,14 @@ export const LedgerPage: React.FC = () => {
             </tr>
           </thead>
           <tbody>
-            {filtered.map((entry) => (
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={9} className="p-8 text-center text-slate-400">
+                  ไม่พบรายการบัญชีที่ตรงกับเงื่อนไขการค้นหา
+                </td>
+              </tr>
+            ) : (
+              filtered.map((entry) => (
               <tr key={entry.entry_id} className="border-b border-slate-100 hover:bg-slate-50/70">
                 <td className="p-3 font-mono text-slate-700 whitespace-nowrap">
                   {entry.entry_id}
@@ -396,7 +531,8 @@ export const LedgerPage: React.FC = () => {
                   )}
                 </td>
               </tr>
-            ))}
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -516,6 +652,36 @@ export const LedgerPage: React.FC = () => {
 
                 {hasInputVat && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-600 mb-1">
+                        เลือกผู้ขายจากสมุดผู้ติดต่อ (Auto-fill)
+                      </label>
+                      <select
+                        value={selectedVendorId}
+                        onChange={(e) => handlePickVendorContact(e.target.value)}
+                        className="w-full rounded-lg border border-sky-300 bg-white px-2.5 py-1.5 font-semibold text-slate-800"
+                      >
+                        <option value="">-- พิมพ์เอง หรือเลือกผู้ติดต่อด้านล่าง --</option>
+                        {vendorContacts.length > 0 && (
+                          <optgroup label="ผู้จำหน่าย / Outsource">
+                            {vendorContacts.map((c) => (
+                              <option key={c.customer_id} value={c.customer_id}>
+                                {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {otherContacts.length > 0 && (
+                          <optgroup label="ผู้ติดต่ออื่นๆ">
+                            {otherContacts.map((c) => (
+                              <option key={c.customer_id} value={c.customer_id}>
+                                {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    </div>
                     <div>
                       <label className="block font-semibold text-slate-600 mb-1">
                         ยอดภาษีซื้อ 7% (บาท)
@@ -611,6 +777,36 @@ export const LedgerPage: React.FC = () => {
 
                   {hasOutboundWht && (
                     <div className="space-y-2 pt-1">
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">
+                          เลือกผู้รับจ้าง / Outsource จากสมุดผู้ติดต่อ (Auto-fill ชื่อ, Tax ID, ที่อยู่, ภ.ง.ด.)
+                        </label>
+                        <select
+                          value={selectedVendorId}
+                          onChange={(e) => handlePickVendorContact(e.target.value)}
+                          className="w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-semibold text-slate-800"
+                        >
+                          <option value="">-- พิมพ์เอง หรือเลือกผู้ติดต่อด้านล่าง --</option>
+                          {vendorContacts.length > 0 && (
+                            <optgroup label="ผู้จำหน่าย / Outsource">
+                              {vendorContacts.map((c) => (
+                                <option key={c.customer_id} value={c.customer_id}>
+                                  {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {otherContacts.length > 0 && (
+                            <optgroup label="ผู้ติดต่ออื่นๆ">
+                              {otherContacts.map((c) => (
+                                <option key={c.customer_id} value={c.customer_id}>
+                                  {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <div>
                           <label className="block font-semibold text-slate-600 mb-1">

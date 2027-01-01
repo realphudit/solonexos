@@ -8,18 +8,32 @@ on:
 
 jobs:
   verify:
-    name: Typecheck, Unit Tests, Spark Guard & Build
+    name: Typecheck, Unit & Rules Tests, Spark Guard & Build
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
+
+      - name: Setup Java 21 for Firestore Emulator
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache Firebase Emulators
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/firebase/emulators
+          key: ${{ runner.os }}-firebase-emulators-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-firebase-emulators-
 
       - name: Install dependencies
         run: npm ci
@@ -29,6 +43,9 @@ jobs:
 
       - name: Run domain & CSV Bridge unit tests
         run: npm test
+
+      - name: Run Firestore Rules Emulator functional tests
+        run: npm run test:rules
 
       - name: Verify Firebase Spark Plan & Security Guardrails
         run: npm run check:spark

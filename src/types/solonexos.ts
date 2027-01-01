@@ -2,8 +2,11 @@
 
 export type BusinessMode = 'service' | 'retail';
 export type CustomerType = 'B2B' | 'SME' | 'Retail' | 'Platform';
+export type ContactRole = 'customer' | 'vendor' | 'both';
 export type ItemType = 'Service' | 'Product';
 export type DocType = 'QT' | 'INV' | 'CN';
+export type DiscountType = 'amount' | 'percent';
+export type VatPriceMode = 'excluded' | 'included';
 export type DocStatus = 'Draft' | 'Submitted' | 'Partial' | 'Paid' | 'Cancelled';
 export type LedgerType = 'INCOME' | 'EXPENSE';
 export type LedgerStatus = 'Paid' | 'Submitted';
@@ -24,7 +27,7 @@ export interface WorkspaceMember {
 export type StorageMode = 'demo' | 'live';
 export type DemoCaseKey = 'caseA' | 'caseB' | 'myShop';
 export interface PeriodFilter {
-  type: 'all' | 'year' | 'month';
+  type: 'all' | 'year' | 'quarter' | 'month';
   value?: string;
 }
 export type NavPage =
@@ -62,6 +65,8 @@ export interface ShopSettings {
   promptPayId?: string;
   /** Used in seeded training scenarios (e.g. 2027-01-31) for deterministic overdue evaluation. Undefined in live usage. */
   demoAsOfDate?: string;
+  /** Marks workspace as training/demo mode so Firestore Rules allow resetting seeded non-Draft documents & stock_ledger. */
+  isTrainingMode?: boolean;
 }
 
 export interface PaymentRecord {
@@ -84,6 +89,8 @@ export interface Customer {
   province: string;
   tax_id: string;
   branch_code?: string;
+  address?: string;
+  contact_role?: ContactRole;
   notes: string;
 }
 
@@ -127,6 +134,7 @@ export interface BusinessDocument {
   paid_date: string;
   stock_deducted: boolean;
   notes?: string;
+  internal_notes?: string;
   source_qt_id?: string;
   source_inv_id?: string;
   payments?: PaymentRecord[];
@@ -134,8 +142,13 @@ export interface BusinessDocument {
   paid_wht_amount?: number;
   paid_net_amount?: number;
   vat_rate?: number;
+  vat_price_mode?: VatPriceMode;
   vat_amount?: number;
   grand_total?: number;
+  subtotal_before_discount?: number;
+  discount_type?: DiscountType;
+  discount_value?: number;
+  discount_amount?: number;
   paid_vat_amount?: number;
   wht_cert_received?: boolean;
   wht_cert_no?: string;
@@ -189,6 +202,20 @@ export interface BreakdownBucket {
   amount: number;
 }
 
+export interface TopItemMetric {
+  item_id: string;
+  item_name: string;
+  qty: number;
+  revenue: number;
+}
+
+export interface TopCustomerMetric {
+  customer_id: string;
+  customer_name: string;
+  docCount: number;
+  revenue: number;
+}
+
 export interface DashboardMetrics {
   businessMode: BusinessMode;
   asOfDate: string;
@@ -232,9 +259,11 @@ export interface DashboardMetrics {
   vatRemaining: number;
   vatProgressPct: number;
   vatAlertLevel: 'safe' | 'warning' | 'danger';
-  // Charts
+  // Charts & Rankings
   revenueByChannel: BreakdownBucket[];
   expenseByCategory: BreakdownBucket[];
+  topItems: TopItemMetric[];
+  topCustomers: TopCustomerMetric[];
 }
 
 export interface OverdueInvoiceAlert {

@@ -101,6 +101,7 @@ export const SettingsPage: React.FC = () => {
   const [confirmSeedCase, setConfirmSeedCase] = useState<DemoCaseKey | null>(
     null,
   );
+  const [confirmExitTraining, setConfirmExitTraining] = useState(false);
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberEmail, setNewMemberEmail] = useState('');
   const [newMemberRole, setNewMemberRole] = useState<WorkspaceRole>('staff');
@@ -187,6 +188,17 @@ export const SettingsPage: React.FC = () => {
     try {
       await seedLiveCloudFromCase(confirmSeedCase);
       setConfirmSeedCase(null);
+    } finally {
+      setBusyAuth(false);
+    }
+  };
+
+  const handleConfirmExitTraining = async () => {
+    if (busyAuth) return;
+    setBusyAuth(true);
+    try {
+      await saveSettings({ ...dataset.settings, isTrainingMode: false });
+      setConfirmExitTraining(false);
     } finally {
       setBusyAuth(false);
     }
@@ -652,6 +664,40 @@ export const SettingsPage: React.FC = () => {
                   อัปโหลด Case B (สินค้า/สต็อก)
                 </button>
               </div>
+
+              {storageMode === 'live' && dataset.settings.isTrainingMode ? (
+                <div className="pt-2 border-t border-amber-300 bg-amber-50/90 -mx-4 -mb-4 px-4 py-3 rounded-b-xl flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-start gap-2 text-amber-900">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-semibold">
+                        โหมดฝึกอบรม (Training Mode) กำลังเปิดอยู่
+                      </div>
+                      <div className="text-[11px] text-amber-800">
+                        Firestore อนุญาตให้ล้างเอกสารทุกสถานะและประวัติสต็อกเพื่อการฝึกอบรม
+                        เมื่อพร้อมใช้งานธุรกิจจริงให้กดปุ่มด้านขวาเพื่อล็อก Audit Trail
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyAuth}
+                    onClick={() => setConfirmExitTraining(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    เริ่มใช้งานจริง (ปิดโหมดฝึกอบรม)
+                  </button>
+                </div>
+              ) : storageMode === 'live' ? (
+                <div className="pt-2 border-t border-emerald-200 flex items-center gap-2 text-[11px] text-emerald-800">
+                  <Shield className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    <strong>โหมดใช้งานจริง (Audit Trail Locked):</strong>{' '}
+                    Firestore Security Rules ล็อกการลบเอกสารที่ไม่ใช่ Draft และประวัติสต็อกแล้ว
+                  </span>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 space-y-3">
@@ -979,6 +1025,17 @@ export const SettingsPage: React.FC = () => {
         busy={busyAuth}
         onCancel={() => setConfirmSeedCase(null)}
         onConfirm={handleConfirmSeedCloud}
+      />
+
+      <ConfirmDialog
+        open={confirmExitTraining}
+        title="ยืนยันเริ่มใช้งานจริง (ปิดโหมดฝึกอบรม)"
+        message="ระบบจะตั้งค่า isTrainingMode = false บน Cloud Firestore ทันที หลังจากนี้ Firestore Security Rules จะล็อกให้ลบเอกสารได้เฉพาะสถานะ Draft เท่านั้น (เอกสาร Submitted / Partial / Paid / Cancelled และประวัติสต็อก stock_ledger จะไม่สามารถลบได้ เพื่อรักษา Audit Trail ทางบัญชี)"
+        confirmLabel="เริ่มใช้งานจริงทันที"
+        variant="primary"
+        busy={busyAuth}
+        onCancel={() => setConfirmExitTraining(false)}
+        onConfirm={handleConfirmExitTraining}
       />
     </div>
   );

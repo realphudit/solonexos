@@ -89,12 +89,42 @@ export function recalculateDocumentTotals(
     };
   });
 
-  const grossAmount = round2(
+  const linesSubtotal = round2(
     normalizedItems.reduce((sum, l) => sum + l.line_total, 0),
   );
+  const discountType = doc.discount_type === 'percent' ? 'percent' : 'amount';
+  const rawDiscountVal = Math.max(0, Number(doc.discount_value) || 0);
+  const clampedDiscountVal =
+    discountType === 'percent'
+      ? Math.min(100, rawDiscountVal)
+      : round2(Math.min(linesSubtotal, rawDiscountVal));
+  const discountAmount =
+    discountType === 'percent'
+      ? round2(linesSubtotal * (clampedDiscountVal / 100))
+      : clampedDiscountVal;
+  const afterDiscount = round2(Math.max(0, linesSubtotal - discountAmount));
+
   const vatRate = Math.min(1, Math.max(0, Number(doc.vat_rate) || 0));
-  const vatAmount = vatRate > 0 ? round2(grossAmount * vatRate) : 0;
-  const grandTotal = round2(grossAmount + vatAmount);
+  const vatPriceMode =
+    doc.vat_price_mode === 'included' ? 'included' : 'excluded';
+
+  let grossAmount: number;
+  let vatAmount: number;
+  let grandTotal: number;
+  if (vatRate > 0 && vatPriceMode === 'included') {
+    grandTotal = afterDiscount;
+    grossAmount = round2(grandTotal / (1 + vatRate));
+    vatAmount = round2(grandTotal - grossAmount);
+  } else if (vatRate > 0) {
+    grossAmount = afterDiscount;
+    vatAmount = round2(grossAmount * vatRate);
+    grandTotal = round2(grossAmount + vatAmount);
+  } else {
+    grossAmount = afterDiscount;
+    vatAmount = 0;
+    grandTotal = afterDiscount;
+  }
+
   const whtRate = Math.min(1, Math.max(0, Number(doc.wht_rate) || 0));
   const whtAmount = round2(grossAmount * whtRate);
   const netReceivable = round2(grandTotal - whtAmount);
@@ -102,8 +132,13 @@ export function recalculateDocumentTotals(
   return stripUndefined({
     ...doc,
     items: normalizedItems,
+    subtotal_before_discount: discountAmount > 0 ? linesSubtotal : undefined,
+    discount_type: discountAmount > 0 ? discountType : undefined,
+    discount_value: discountAmount > 0 ? clampedDiscountVal : undefined,
+    discount_amount: discountAmount > 0 ? discountAmount : undefined,
     gross_amount: grossAmount,
     vat_rate: vatRate > 0 ? vatRate : undefined,
+    vat_price_mode: vatRate > 0 ? vatPriceMode : undefined,
     vat_amount: vatRate > 0 ? vatAmount : undefined,
     grand_total: vatRate > 0 ? grandTotal : undefined,
     wht_rate: whtRate,
@@ -136,7 +171,10 @@ export function convertQuotationToInvoice(
     customer_id: qt.customer_id,
     customer_name: qt.customer_name,
     items: qt.items.map((line) => ({ ...line })),
+    discount_type: qt.discount_type,
+    discount_value: qt.discount_value,
     vat_rate: qt.vat_rate,
+    vat_price_mode: qt.vat_price_mode,
     wht_rate: qt.wht_rate,
     gp_fee: qt.gp_fee,
     shipping_cost: qt.shipping_cost,
@@ -147,6 +185,7 @@ export function convertQuotationToInvoice(
     notes: qt.notes
       ? `${qt.notes} (แปลงจาก ${qt.doc_id})`
       : `แปลงจากใบเสนอราคา ${qt.doc_id}`,
+    internal_notes: qt.internal_notes,
     source_qt_id: qt.doc_id,
   });
 }
@@ -275,6 +314,84 @@ export function planDocumentSubmission(
     }),
     updatedItems,
     stockMoves,
+    ledgerEntry,
+  };
+}
+
+export interface CashSaleInput {
+  date: string;
+  method: string;
+  note?: string;
+}
+
+export interface CashSalePlan {
+  updatedDoc: BusinessDocument;
+  updatedItems: Item[];
+  stockMoves: StockLedgerEntry[];
+  ledgerEntry: LedgerEntry;
+}
+
+/**
+ * Pure domain planner for 1-click Cash Sale (Draft INV -> Submitted & Paid atomically).
+ * Reuses planDocumentSubmission for Draft validation, item existence, Oversell Guard, and stock deduction.
+ */
+export function planCashSale(
+  doc: BusinessDocument,
+  items: Item[],
+  existingStockMoveIds: string[],
+  existingLedgerIds: string[],
+  input: CashSaleInput,
+): CashSalePlan {
+  if (doc.doc_type !== 'INV') {
+    throw new Error(
+      'ฟังก์ชันขายสด (Submit & รับเงินทันที) ใช้ได้เฉพาะใบแจ้งหนี้/ออเดอร์ (INV) เท่านั้น',
+    );
+  }
+
+  const subPlan = planDocumentSubmission(
+    doc,
+    items,
+    existingStockMoveIds,
+    existingLedgerIds,
+  );
+
+  const docVat =
+    doc.vat_amount ?? round2(doc.gross_amount * (doc.vat_rate ?? 0));
+  const cleanMethod = input.method.trim() || 'เงินสด';
+  const cleanNote = input.note?.trim();
+
+  const paymentRecord: PaymentRecord = stripUndefined({
+    payment_id: `PAY-${doc.doc_id}-1`,
+    date: input.date,
+    amount_gross: doc.gross_amount,
+    vat_amount: docVat > 0 ? docVat : undefined,
+    wht_amount: doc.wht_amount,
+    amount_net: doc.net_receivable,
+    method: cleanMethod,
+    note: cleanNote || 'ขายสด (รับชำระทันที)',
+  });
+
+  const updatedDoc: BusinessDocument = stripUndefined({
+    ...subPlan.updatedDoc,
+    status: 'Paid',
+    paid_date: input.date,
+    payments: [paymentRecord],
+    paid_amount: doc.gross_amount,
+    paid_vat_amount: docVat > 0 ? docVat : undefined,
+    paid_wht_amount: doc.wht_amount,
+    paid_net_amount: doc.net_receivable,
+  });
+
+  const ledgerEntry: LedgerEntry = stripUndefined({
+    ...subPlan.ledgerEntry!,
+    status: 'Paid',
+    note: `ขายสด · รับชำระครบแล้ว ${input.date} (${cleanMethod})${cleanNote ? ` · ${cleanNote}` : ''}`,
+  });
+
+  return {
+    updatedDoc,
+    updatedItems: subPlan.updatedItems,
+    stockMoves: subPlan.stockMoves,
     ledgerEntry,
   };
 }
@@ -687,9 +804,18 @@ export function planDocumentCancellation(
   };
 }
 
+export interface StockPurchaseExpenseInput {
+  amount: number;
+  vatAmount?: number;
+  taxInvoiceNo?: string;
+  vendorName?: string;
+  vendorTaxId?: string;
+}
+
 export interface StockAdjustmentPlan {
   updatedItem: Item;
   stockMove: StockLedgerEntry;
+  ledgerEntry?: LedgerEntry;
 }
 
 export function planStockAdjustment(
@@ -699,6 +825,8 @@ export function planStockAdjustment(
   date: string,
   existingMoveIds: string[],
   note: string,
+  existingLedgerIds: string[] = [],
+  purchaseExpense?: StockPurchaseExpenseInput,
 ): StockAdjustmentPlan {
   if (item.item_type !== 'Product') {
     throw new Error(`${item.name} เป็นบริการ (Service) ไม่มีสต็อกสินค้าให้ปรับยอด`);
@@ -717,21 +845,48 @@ export function planStockAdjustment(
   }
 
   const moveId = generateNextId('STK-ADJ-', existingMoveIds);
-  return {
-    updatedItem: { ...item, current_stock: newBalance },
-    stockMove: {
-      move_id: moveId,
-      date,
-      item_id: item.item_id,
-      doc_ref: 'MANUAL-ADJ',
-      direction,
-      qty_change: delta,
-      balance_after: newBalance,
-      note:
-        note.trim() ||
-        (direction === 'IN' ? 'รับสินค้าเข้าคลัง' : 'ปรับลดสต็อก'),
-    },
+  const stockMove: StockLedgerEntry = {
+    move_id: moveId,
+    date,
+    item_id: item.item_id,
+    doc_ref: 'MANUAL-ADJ',
+    direction,
+    qty_change: delta,
+    balance_after: newBalance,
+    note:
+      note.trim() ||
+      (direction === 'IN' ? 'รับสินค้าเข้าคลัง' : 'ปรับลดสต็อก'),
   };
+  const updatedItem: Item = { ...item, current_stock: newBalance };
+
+  if (direction === 'IN' && purchaseExpense) {
+    const cleanAmount = round2(Number(purchaseExpense.amount) || 0);
+    if (cleanAmount <= 0) {
+      throw new Error('ยอดซื้อสินค้าเข้าคลังต้องมากกว่า 0 บาท');
+    }
+    const cleanVat = round2(Math.max(0, Number(purchaseExpense.vatAmount) || 0));
+    const entryId = generateNextId('LED-STK-', existingLedgerIds);
+    const ledgerEntry: LedgerEntry = stripUndefined({
+      entry_id: entryId,
+      date,
+      type: 'EXPENSE',
+      category: 'ซื้อสินค้าเข้าคลัง (Stock Purchase)',
+      doc_ref: purchaseExpense.taxInvoiceNo?.trim() || stockMove.move_id,
+      customer_id: '',
+      description: `ซื้อสินค้าเข้าคลัง: ${item.name} (+${cleanQty} ${item.unit})`,
+      amount: cleanAmount,
+      wht_amount: 0,
+      status: 'Paid',
+      note: note.trim() || `รับสินค้าเข้าคลัง ${item.item_id}`,
+      vat_amount: cleanVat > 0 ? cleanVat : undefined,
+      tax_invoice_no: purchaseExpense.taxInvoiceNo?.trim() || undefined,
+      vendor_name: purchaseExpense.vendorName?.trim() || undefined,
+      vendor_tax_id: purchaseExpense.vendorTaxId?.trim() || undefined,
+    });
+    return { updatedItem, stockMove, ledgerEntry };
+  }
+
+  return { updatedItem, stockMove };
 }
 
 /**

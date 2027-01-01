@@ -1,10 +1,12 @@
 import React from 'react';
 import { ArrowRight, Calendar, FileText, Sparkles } from 'lucide-react';
 import { useSoloNex } from '../context/SoloNexContext';
+import { getQuarterFromYmd } from '../domain/calculations';
 import { formatThaiDate, formatThb } from '../domain/formatters';
 import { AlertsPanel } from '../components/dashboard/AlertsPanel';
 import { KpiCards } from '../components/dashboard/KpiCards';
 import { RevenueExpenseChart } from '../components/dashboard/RevenueExpenseChart';
+import { TopRankingsPanel } from '../components/dashboard/TopRankingsPanel';
 import { VatMeterCard } from '../components/dashboard/VatMeterCard';
 import { StatusBadge } from '../components/common/StatusBadge';
 import type { PeriodFilter } from '../types/solonexos';
@@ -18,6 +20,7 @@ function decodePeriodValue(encoded: string): PeriodFilter {
   if (encoded === 'all') return { type: 'all' };
   const [type, value] = encoded.split(':');
   if (type === 'year' && value) return { type: 'year', value };
+  if (type === 'quarter' && value) return { type: 'quarter', value };
   if (type === 'month' && value) return { type: 'month', value };
   return { type: 'all' };
 }
@@ -40,6 +43,10 @@ export const DashboardPage: React.FC = () => {
     )
     .slice(0, 5);
 
+  const presetMonth = metrics.asOfDate.slice(0, 7);
+  const presetQuarter = getQuarterFromYmd(metrics.asOfDate);
+  const presetYear = metrics.asOfDate.slice(0, 4);
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -54,6 +61,50 @@ export const DashboardPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-1 text-[11px] shadow-sm">
+            {[
+              {
+                label: 'ทั้งหมด',
+                active: periodFilter.type === 'all',
+                next: { type: 'all' as const },
+              },
+              {
+                label: 'เดือนนี้',
+                active:
+                  periodFilter.type === 'month' &&
+                  periodFilter.value === presetMonth,
+                next: { type: 'month' as const, value: presetMonth },
+              },
+              {
+                label: 'ไตรมาสนี้',
+                active:
+                  periodFilter.type === 'quarter' &&
+                  periodFilter.value === presetQuarter,
+                next: { type: 'quarter' as const, value: presetQuarter },
+              },
+              {
+                label: 'ปีนี้',
+                active:
+                  periodFilter.type === 'year' &&
+                  periodFilter.value === presetYear,
+                next: { type: 'year' as const, value: presetYear },
+              },
+            ].map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => setPeriodFilter(p.next)}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition ${
+                  p.active
+                    ? 'bg-brand-navy text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
           <div className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-xs shadow-sm">
             <Calendar className="w-3.5 h-3.5 text-brand-navy" />
             <span className="font-semibold text-slate-600">ช่วงเวลา:</span>
@@ -63,16 +114,33 @@ export const DashboardPage: React.FC = () => {
               className="bg-transparent font-semibold text-brand-navy focus:outline-none"
             >
               <option value="all">ทั้งหมด (All Time)</option>
-              {availablePeriods.years.map((y) => (
-                <option key={`year-${y}`} value={`year:${y}`}>
-                  ทั้งปี {y} (พ.ศ. {Number.parseInt(y, 10) + 543})
-                </option>
-              ))}
-              {availablePeriods.months.map((m) => (
-                <option key={`month-${m}`} value={`month:${m}`}>
-                  เดือน {m}
-                </option>
-              ))}
+              {availablePeriods.years.length > 0 && (
+                <optgroup label="รายปี">
+                  {availablePeriods.years.map((y) => (
+                    <option key={`year-${y}`} value={`year:${y}`}>
+                      ทั้งปี {y} (พ.ศ. {Number.parseInt(y, 10) + 543})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {availablePeriods.quarters.length > 0 && (
+                <optgroup label="รายไตรมาส">
+                  {availablePeriods.quarters.map((q) => (
+                    <option key={`quarter-${q}`} value={`quarter:${q}`}>
+                      ไตรมาส {q}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {availablePeriods.months.length > 0 && (
+                <optgroup label="รายเดือน">
+                  {availablePeriods.months.map((m) => (
+                    <option key={`month-${m}`} value={`month:${m}`}>
+                      เดือน {m}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </div>
 
@@ -98,6 +166,12 @@ export const DashboardPage: React.FC = () => {
       <AlertsPanel alerts={alerts} mode={dataset.settings.businessMode} />
 
       <RevenueExpenseChart metrics={metrics} />
+
+      <TopRankingsPanel
+        topItems={metrics.topItems}
+        topCustomers={metrics.topCustomers}
+        businessMode={dataset.settings.businessMode}
+      />
 
       {/* Recent Documents */}
       <section className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">

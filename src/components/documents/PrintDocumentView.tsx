@@ -139,6 +139,9 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
           {customer?.branch_code || '00000'} · จังหวัด:{' '}
           {customer?.province || '-'} · โทร: {customer?.phone || '-'}
         </div>
+        {customer?.address && (
+          <div className="text-slate-700 mt-0.5">ที่อยู่: {customer.address}</div>
+        )}
       </div>
 
       {/* Line Items Table */}
@@ -199,6 +202,31 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
 
         <table className="w-72 text-xs border-collapse">
           <tbody>
+            {(doc.discount_amount ?? 0) > 0 && (
+              <>
+                <tr className="border-b border-slate-200">
+                  <td className="py-1.5 text-slate-600">รวมเป็นเงินก่อนส่วนลด</td>
+                  <td className="py-1.5 text-right font-semibold">
+                    ฿
+                    {formatThb(
+                      doc.subtotal_before_discount ??
+                        doc.gross_amount + (doc.discount_amount ?? 0),
+                    )}
+                  </td>
+                </tr>
+                <tr className="border-b border-slate-200 text-rose-700">
+                  <td className="py-1.5">
+                    ส่วนลด
+                    {doc.discount_type === 'percent' && doc.discount_value
+                      ? ` (${doc.discount_value}%)`
+                      : ''}
+                  </td>
+                  <td className="py-1.5 text-right font-semibold">
+                    -฿{formatThb(doc.discount_amount ?? 0)}
+                  </td>
+                </tr>
+              </>
+            )}
             <tr className="border-b border-slate-200">
               <td className="py-1.5 text-slate-600">
                 {doc.doc_type === 'CN'
@@ -225,7 +253,12 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
                   </td>
                 </tr>
                 <tr className="border-b border-slate-300 font-semibold text-slate-900">
-                  <td className="py-1.5">รวมมูลค่าทั้งสิ้น (Grand Total)</td>
+                  <td className="py-1.5">
+                    รวมมูลค่าทั้งสิ้น
+                    {doc.vat_price_mode === 'included'
+                      ? ' (ราคารวม VAT แล้ว)'
+                      : ' (Grand Total)'}
+                  </td>
                   <td className="py-1.5 text-right">
                     ฿{formatThb(vatInfo.grandTotal)}
                   </td>

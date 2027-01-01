@@ -46,6 +46,24 @@ service cloud.firestore {
       return isOrgMember(orgId) && (orgRole(orgId) in ['owner', 'accountant']);
     }
 
+    function userSettingsPath(userId) {
+      return /databases/$(database)/documents/users/$(userId)/settings/profile;
+    }
+
+    function isUserTrainingMode(userId) {
+      return exists(userSettingsPath(userId))
+        && get(userSettingsPath(userId)).data.get('isTrainingMode', false) == true;
+    }
+
+    function orgSettingsPath(orgId) {
+      return /databases/$(database)/documents/orgs/$(orgId)/settings/profile;
+    }
+
+    function isOrgTrainingMode(orgId) {
+      return exists(orgSettingsPath(orgId))
+        && get(orgSettingsPath(orgId)).data.get('isTrainingMode', false) == true;
+    }
+
     function isString(val) {
       return val is string;
     }
@@ -67,14 +85,17 @@ service cloud.firestore {
       return isNonEmptyString(data.shopName)
         && (data.businessMode in ['service', 'retail'])
         && (!('defaultWhtRate' in data) || (isNonNegativeNumber(data.defaultWhtRate) && data.defaultWhtRate <= 1))
-        && (!('vatRegistered' in data) || data.vatRegistered is bool);
+        && (!('vatRegistered' in data) || data.vatRegistered is bool)
+        && (!('isTrainingMode' in data) || data.isTrainingMode is bool);
     }
 
     function isValidCustomer(data, customerId) {
       return isNonEmptyString(data.customer_id)
         && data.customer_id == customerId
         && isNonEmptyString(data.name)
-        && (data.customer_type in ['B2B', 'SME', 'Retail', 'Platform']);
+        && (data.customer_type in ['B2B', 'SME', 'Retail', 'Platform'])
+        && (!('contact_role' in data) || (data.contact_role in ['customer', 'vendor', 'both']))
+        && (!('address' in data) || isString(data.address));
     }
 
     function isValidItem(data, itemId) {
@@ -106,8 +127,14 @@ service cloud.firestore {
         && (data.status in ['Draft', 'Submitted', 'Partial', 'Paid', 'Cancelled'])
         && (!('stock_deducted' in data) || data.stock_deducted is bool)
         && (!('vat_rate' in data) || (isNonNegativeNumber(data.vat_rate) && data.vat_rate <= 1))
+        && (!('vat_price_mode' in data) || (data.vat_price_mode in ['excluded', 'included']))
         && (!('vat_amount' in data) || isNonNegativeNumber(data.vat_amount))
-        && (!('grand_total' in data) || isNonNegativeNumber(data.grand_total));
+        && (!('grand_total' in data) || isNonNegativeNumber(data.grand_total))
+        && (!('subtotal_before_discount' in data) || isNonNegativeNumber(data.subtotal_before_discount))
+        && (!('discount_type' in data) || (data.discount_type in ['amount', 'percent']))
+        && (!('discount_value' in data) || isNonNegativeNumber(data.discount_value))
+        && (!('discount_amount' in data) || isNonNegativeNumber(data.discount_amount))
+        && (!('internal_notes' in data) || isString(data.internal_notes));
     }
 
     function isValidLedgerEntry(data, entryId) {
@@ -164,7 +191,8 @@ service cloud.firestore {
       match /documents/{docId} {
         allow read: if isOwner(userId);
         allow create, update: if isOwner(userId) && isValidDocument(request.resource.data, docId);
-        allow delete: if isOwner(userId);
+        // ใช้งานจริงลบได้เฉพาะ Draft เพื่อรักษา Audit Trail; ลบสถานะอื่นได้เฉพาะโหมดฝึกอบรม (isTrainingMode)
+        allow delete: if isOwner(userId) && (resource.data.status == 'Draft' || isUserTrainingMode(userId));
       }
 
       // 5. สมุดบัญชีรายรับ-รายจ่าย (ledger)
@@ -178,9 +206,9 @@ service cloud.firestore {
       match /stock_ledger/{moveId} {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId) && isValidStockLedgerEntry(request.resource.data, moveId);
-        // ไม่อนุญาตให้แก้ไขประวัติสต็อกย้อนหลังเพื่อรักษา Audit Trail (อนุญาต delete เฉพาะเจ้าของกรณี Reset ข้อมูลฝึกอบรม)
+        // ไม่อนุญาตให้แก้ไขประวัติสต็อกย้อนหลังเพื่อรักษา Audit Trail (อนุญาต delete เฉพาะโหมดฝึกอบรม)
         allow update: if false;
-        allow delete: if isOwner(userId);
+        allow delete: if isOwner(userId) && isUserTrainingMode(userId);
       }
     }
 
@@ -223,7 +251,7 @@ service cloud.firestore {
         allow create, update: if (canWriteOrgSales(orgId) || canWriteOrgFinance(orgId))
           && isValidDocument(request.resource.data, docId)
           && (request.resource.data.status != 'Cancelled' || isOrgOwner(orgId));
-        allow delete: if isOrgOwner(orgId);
+        allow delete: if isOrgOwner(orgId) && (resource.data.status == 'Draft' || isOrgTrainingMode(orgId));
       }
 
       match /ledger/{entryId} {
@@ -243,7 +271,7 @@ service cloud.firestore {
             || (canWriteOrgFinance(orgId) && request.resource.data.direction == 'IN'))
           && isValidStockLedgerEntry(request.resource.data, moveId);
         allow update: if false;
-        allow delete: if isOrgOwner(orgId);
+        allow delete: if isOrgOwner(orgId) && isOrgTrainingMode(orgId);
       }
     }
 

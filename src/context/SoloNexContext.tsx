@@ -25,8 +25,10 @@ import {
   assertSafeDocId,
   convertQuotationToInvoice,
   generateNextId,
+  type CashSaleInput,
   type IssueCreditNoteInput,
   type RecordPaymentInput,
+  type StockPurchaseExpenseInput,
 } from '../domain/documentLifecycle';
 import {
   assertPermission,
@@ -88,7 +90,7 @@ interface SoloNexContextValue {
   dataset: SoloNexDataset;
   periodFilter: PeriodFilter;
   setPeriodFilter: (filter: PeriodFilter) => void;
-  availablePeriods: { years: string[]; months: string[] };
+  availablePeriods: { years: string[]; quarters: string[]; months: string[] };
   metrics: DashboardMetrics;
   alerts: AlertSummary;
   initialLoading: boolean;
@@ -133,10 +135,15 @@ interface SoloNexContextValue {
     qty: number,
     date: string,
     note: string,
+    purchaseExpense?: StockPurchaseExpenseInput,
   ) => Promise<boolean>;
   saveDraftDocument: (doc: BusinessDocument) => Promise<boolean>;
   deleteDraftDocument: (docId: string) => Promise<boolean>;
   submitDocument: (docId: string) => Promise<boolean>;
+  cashSaleDocument: (
+    doc: BusinessDocument,
+    input: CashSaleInput,
+  ) => Promise<boolean>;
   markDocumentPaid: (docId: string, paidDate?: string) => Promise<boolean>;
   recordPayment: (
     docId: string,
@@ -723,21 +730,40 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
       qty: number,
       date: string,
       note: string,
+      purchaseExpense?: StockPurchaseExpenseInput,
     ): Promise<boolean> => {
       const plan = await runMutation(
-        (adapter) => adapter.adjustStock(itemId, direction, qty, date, note),
+        (adapter) => {
+          assertPermission(activeRole, 'stock:adjust', 'ปรับยอดสต็อกสินค้า');
+          if (purchaseExpense) {
+            assertPermission(
+              activeRole,
+              'ledger:write',
+              'บันทึกรายจ่ายค่าซื้อสินค้า/ภาษีซื้อ',
+            );
+          }
+          return adapter.adjustStock(
+            itemId,
+            direction,
+            qty,
+            date,
+            note,
+            purchaseExpense,
+          );
+        },
         (p, prev) => ({
           ...prev,
           items: upsertById(prev.items, p.updatedItem, (x) => x.item_id),
           stockLedger: [...prev.stockLedger, p.stockMove],
+          ledger: p.ledgerEntry ? [p.ledgerEntry, ...prev.ledger] : prev.ledger,
         }),
-        `บันทึกปรับสต็อก (${direction}) ${qty} หน่วยเรียบร้อย`,
-        'stock:adjust',
-        'ปรับยอดสต็อกสินค้า',
+        purchaseExpense
+          ? `รับสต็อกเข้า +${qty} หน่วย และบันทึกรายจ่ายซื้อสินค้าลงสมุดบัญชีเรียบร้อย`
+          : `บันทึกปรับสต็อก (${direction}) ${qty} หน่วยเรียบร้อย`,
       );
       return plan !== null;
     },
-    [runMutation],
+    [activeRole, runMutation],
   );
 
   const saveDraftDocument = useCallback(
@@ -804,6 +830,34 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
       return plan !== null;
     },
     [runMutation],
+  );
+
+  const cashSaleDocument = useCallback(
+    async (doc: BusinessDocument, input: CashSaleInput): Promise<boolean> => {
+      const plan = await runMutation(
+        (adapter) => {
+          assertPermission(activeRole, 'documents:draft', 'สร้าง/แก้ไขเอกสารขายสด');
+          assertPermission(activeRole, 'documents:submit', 'ยืนยันเอกสารขายสด');
+          assertPermission(activeRole, 'documents:payment', 'รับชำระเงินสดทันที');
+          return adapter.cashSaleDocument(doc, input);
+        },
+        (p, prev) => {
+          const itemUpdates = new Map(
+            p.updatedItems.map((it) => [it.item_id, it]),
+          );
+          return {
+            ...prev,
+            items: prev.items.map((it) => itemUpdates.get(it.item_id) ?? it),
+            documents: upsertById(prev.documents, p.updatedDoc, (x) => x.doc_id, true),
+            ledger: [p.ledgerEntry, ...prev.ledger],
+            stockLedger: [...prev.stockLedger, ...p.stockMoves],
+          };
+        },
+        `ขายสด ${doc.doc_id} (Submit + รับเงินครบแล้ว) สำเร็จ`,
+      );
+      return plan !== null;
+    },
+    [activeRole, runMutation],
   );
 
   const markDocumentPaid = useCallback(
@@ -1175,6 +1229,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
           ...seed,
           settings: {
             ...liveBaseSettings,
+            isTrainingMode: true,
             updatedAt: new Date().toISOString(),
           },
         };
@@ -1254,6 +1309,7 @@ export const SoloNexProvider: React.FC<{ children: React.ReactNode }> = ({
     saveDraftDocument,
     deleteDraftDocument,
     submitDocument,
+    cashSaleDocument,
     markDocumentPaid,
     recordPayment,
     issueCreditNote,

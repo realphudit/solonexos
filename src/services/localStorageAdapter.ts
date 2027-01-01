@@ -4,17 +4,21 @@ import {
   planCreditNote,
   planDocumentCancellation,
   planDocumentSubmission,
+  planCashSale,
   planMarkAsPaid,
   planRecordPayment,
   planStockAdjustment,
   stripUndefined,
   type CancelPlan,
+  type CashSaleInput,
+  type CashSalePlan,
   type CreditNotePlan,
   type IssueCreditNoteInput,
   type MarkPaidPlan,
   type RecordPaymentInput,
   type RecordPaymentPlan,
   type StockAdjustmentPlan,
+  type StockPurchaseExpenseInput,
   type SubmissionPlan,
 } from '../domain/documentLifecycle';
 import { getSeedDataset } from '../seed';
@@ -131,6 +135,7 @@ export class LocalStorageAdapter implements StorageAdapter {
     qty: number,
     date: string,
     note: string,
+    purchaseExpense?: StockPurchaseExpenseInput,
   ): Promise<StockAdjustmentPlan> {
     const data = this.read();
     const item = data.items.find((it) => it.item_id === itemId);
@@ -144,6 +149,8 @@ export class LocalStorageAdapter implements StorageAdapter {
       date,
       data.stockLedger.map((m) => m.move_id),
       note,
+      data.ledger.map((l) => l.entry_id),
+      purchaseExpense,
     );
     const items = data.items.map((it) =>
       it.item_id === itemId ? plan.updatedItem : it,
@@ -152,6 +159,7 @@ export class LocalStorageAdapter implements StorageAdapter {
       ...data,
       items,
       stockLedger: [...data.stockLedger, plan.stockMove],
+      ledger: plan.ledgerEntry ? [...data.ledger, plan.ledgerEntry] : data.ledger,
     });
     return plan;
   }
@@ -209,6 +217,46 @@ export class LocalStorageAdapter implements StorageAdapter {
     const ledger = plan.ledgerEntry
       ? [...data.ledger, plan.ledgerEntry]
       : data.ledger;
+    const stockLedger = [...data.stockLedger, ...plan.stockMoves];
+    this.write({ ...data, items, documents, ledger, stockLedger });
+    return plan;
+  }
+
+  async cashSaleDocument(
+    docData: BusinessDocument,
+    input: CashSaleInput,
+  ): Promise<CashSalePlan> {
+    const safeId = assertSafeDocId(docData.doc_id, 'เลขที่เอกสาร');
+    const data = this.read();
+    const existingIdx = data.documents.findIndex((d) => d.doc_id === safeId);
+    if (existingIdx >= 0 && data.documents[existingIdx].status !== 'Draft') {
+      throw new Error(
+        `เอกสาร ${safeId} อยู่ในสถานะ ${data.documents[existingIdx].status} ไม่สามารถบันทึกขายสดซ้ำได้`,
+      );
+    }
+
+    const cleanDraft = stripUndefined({
+      ...docData,
+      doc_id: safeId,
+      status: 'Draft' as const,
+    });
+    const plan = planCashSale(
+      cleanDraft,
+      data.items,
+      data.stockLedger.map((m) => m.move_id),
+      data.ledger.map((l) => l.entry_id),
+      input,
+    );
+
+    const updatedItemMap = new Map(
+      plan.updatedItems.map((it) => [it.item_id, it]),
+    );
+    const items = data.items.map((it) => updatedItemMap.get(it.item_id) ?? it);
+    const documents =
+      existingIdx >= 0
+        ? data.documents.map((d, i) => (i === existingIdx ? plan.updatedDoc : d))
+        : [plan.updatedDoc, ...data.documents];
+    const ledger = [...data.ledger, plan.ledgerEntry];
     const stockLedger = [...data.stockLedger, ...plan.stockMoves];
     this.write({ ...data, items, documents, ledger, stockLedger });
     return plan;

@@ -6,6 +6,8 @@ import {
   hasPermission,
   listRolePermissions,
 } from '../src/domain/rbac';
+import { sanitizeSettingsForFirestore } from '../src/services/firestoreAdapter';
+import { createCaseASeed } from '../src/seed';
 
 describe('Multi-User RBAC & Firestore Organization Security Rules', () => {
   it('enforces exact capability boundaries across Owner, Accountant, Staff & Viewer', () => {
@@ -52,5 +54,34 @@ describe('Multi-User RBAC & Firestore Organization Security Rules', () => {
     expect(rules).toContain("request.resource.data.type == 'INCOME'");
     expect(rules).toContain("request.resource.data.direction == 'IN'");
     expect(rules).not.toMatch(/^\s*allow read, write: if true;/m);
+  });
+
+  it('restricts non-Draft document and stock_ledger deletion to training mode in firestore.rules', () => {
+    const rules = fs.readFileSync(
+      path.resolve(process.cwd(), 'firestore.rules'),
+      'utf8',
+    );
+    expect(rules).toContain('function isUserTrainingMode(userId)');
+    expect(rules).toContain('function isOrgTrainingMode(orgId)');
+    expect(rules).toContain("!('isTrainingMode' in data) || data.isTrainingMode is bool");
+    expect(rules).toContain(
+      "allow delete: if isOwner(userId) && (resource.data.status == 'Draft' || isUserTrainingMode(userId));",
+    );
+    expect(rules).toContain(
+      "allow delete: if isOrgOwner(orgId) && (resource.data.status == 'Draft' || isOrgTrainingMode(orgId));",
+    );
+    expect(rules).toContain(
+      'allow delete: if isOwner(userId) && isUserTrainingMode(userId);',
+    );
+    expect(rules).toContain(
+      'allow delete: if isOrgOwner(orgId) && isOrgTrainingMode(orgId);',
+    );
+  });
+
+  it('preserves isTrainingMode as an explicit boolean in sanitizeSettingsForFirestore', () => {
+    const base = createCaseASeed().settings;
+    expect(sanitizeSettingsForFirestore({ ...base, isTrainingMode: true }).isTrainingMode).toBe(true);
+    expect(sanitizeSettingsForFirestore({ ...base, isTrainingMode: false }).isTrainingMode).toBe(false);
+    expect(sanitizeSettingsForFirestore({ ...base, isTrainingMode: undefined }).isTrainingMode).toBe(false);
   });
 });

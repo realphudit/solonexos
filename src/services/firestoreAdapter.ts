@@ -14,6 +14,7 @@ import {
 import {
   assertSafeDocId,
   mergeImportedItems,
+  planCashSale,
   planCreditNote,
   planDocumentCancellation,
   planDocumentSubmission,
@@ -22,12 +23,15 @@ import {
   planStockAdjustment,
   stripUndefined,
   type CancelPlan,
+  type CashSaleInput,
+  type CashSalePlan,
   type CreditNotePlan,
   type IssueCreditNoteInput,
   type MarkPaidPlan,
   type RecordPaymentInput,
   type RecordPaymentPlan,
   type StockAdjustmentPlan,
+  type StockPurchaseExpenseInput,
   type SubmissionPlan,
 } from '../domain/documentLifecycle';
 import { createCaseASeed } from '../seed/caseA';
@@ -69,6 +73,38 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
+export function sanitizeSettingsForFirestore(
+  settings: ShopSettings,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    shopName: settings.shopName || 'SoloNexOS Shop',
+    ownerName: settings.ownerName || '',
+    businessMode: settings.businessMode === 'retail' ? 'retail' : 'service',
+    taxId: settings.taxId || '',
+    address: settings.address || '',
+    phone: settings.phone || '',
+    defaultWhtRate: Math.max(0, Number(settings.defaultWhtRate) || 0),
+    vatRegistered: Boolean(settings.vatRegistered),
+    isTrainingMode: Boolean(settings.isTrainingMode),
+    branchCode: settings.branchCode || '00000',
+    bankName: settings.bankName || '',
+    bankAccountNo: settings.bankAccountNo || '',
+    bankAccountName: settings.bankAccountName || '',
+    promptPayId: settings.promptPayId || '',
+    updatedAt: settings.updatedAt || new Date().toISOString(),
+  };
+  if (settings.teamMembers && settings.teamMembers.length > 0) {
+    out.teamMembers = stripUndefined(settings.teamMembers);
+  }
+  if (settings.orgWorkspaceId?.trim()) {
+    out.orgWorkspaceId = settings.orgWorkspaceId.trim();
+  }
+  if (settings.demoAsOfDate) {
+    out.demoAsOfDate = settings.demoAsOfDate;
+  }
+  return stripUndefined(out);
+}
+
 export class FirestoreAdapter implements StorageAdapter {
   private readonly db: Firestore;
   private readonly uid: string;
@@ -97,32 +133,7 @@ export class FirestoreAdapter implements StorageAdapter {
   }
 
   private cleanSettings(settings: ShopSettings): Record<string, unknown> {
-    const out: Record<string, unknown> = {
-      shopName: settings.shopName || 'SoloNexOS Shop',
-      ownerName: settings.ownerName || '',
-      businessMode: settings.businessMode === 'retail' ? 'retail' : 'service',
-      taxId: settings.taxId || '',
-      address: settings.address || '',
-      phone: settings.phone || '',
-      defaultWhtRate: Math.max(0, Number(settings.defaultWhtRate) || 0),
-      vatRegistered: Boolean(settings.vatRegistered),
-      branchCode: settings.branchCode || '00000',
-      bankName: settings.bankName || '',
-      bankAccountNo: settings.bankAccountNo || '',
-      bankAccountName: settings.bankAccountName || '',
-      promptPayId: settings.promptPayId || '',
-      updatedAt: settings.updatedAt || new Date().toISOString(),
-    };
-    if (settings.teamMembers && settings.teamMembers.length > 0) {
-      out.teamMembers = stripUndefined(settings.teamMembers);
-    }
-    if (settings.orgWorkspaceId?.trim()) {
-      out.orgWorkspaceId = settings.orgWorkspaceId.trim();
-    }
-    if (settings.demoAsOfDate) {
-      out.demoAsOfDate = settings.demoAsOfDate;
-    }
-    return stripUndefined(out);
+    return sanitizeSettingsForFirestore(settings);
   }
 
   async loadAll(): Promise<SoloNexDataset> {
@@ -212,6 +223,7 @@ export class FirestoreAdapter implements StorageAdapter {
     qty: number,
     date: string,
     note: string,
+    purchaseExpense?: StockPurchaseExpenseInput,
   ): Promise<StockAdjustmentPlan> {
     return runTransaction(this.db, async (transaction) => {
       const itemRef = this.userDoc('items', itemId, 'รหัสสินค้า/บริการ');
@@ -220,10 +232,20 @@ export class FirestoreAdapter implements StorageAdapter {
         throw new Error(`ไม่พบรหัสสินค้า ${itemId} บน Cloud Firestore`);
       }
       const item = itemSnap.data() as Item;
-      const plan = planStockAdjustment(item, direction, qty, date, [], note);
+      const plan = planStockAdjustment(
+        item,
+        direction,
+        qty,
+        date,
+        [],
+        note,
+        [],
+        purchaseExpense,
+      );
+      const nonce = randomNonce();
       const uniqueMove: StockLedgerEntry = stripUndefined({
         ...plan.stockMove,
-        move_id: `STK-ADJ-${randomNonce()}`,
+        move_id: `STK-ADJ-${nonce}`,
       });
       const updatedItem = stripUndefined(plan.updatedItem);
       transaction.set(itemRef, updatedItem);
@@ -231,6 +253,22 @@ export class FirestoreAdapter implements StorageAdapter {
         this.userDoc('stock_ledger', uniqueMove.move_id, 'Move ID'),
         uniqueMove,
       );
+      if (plan.ledgerEntry) {
+        const uniqueLedgerEntry: LedgerEntry = stripUndefined({
+          ...plan.ledgerEntry,
+          entry_id: `LED-STK-${nonce}`,
+          doc_ref: purchaseExpense?.taxInvoiceNo?.trim() || uniqueMove.move_id,
+        });
+        transaction.set(
+          this.userDoc('ledger', uniqueLedgerEntry.entry_id, 'รหัสรายการบัญชี'),
+          uniqueLedgerEntry,
+        );
+        return {
+          updatedItem,
+          stockMove: uniqueMove,
+          ledgerEntry: uniqueLedgerEntry,
+        };
+      }
       return { updatedItem, stockMove: uniqueMove };
     });
   }
@@ -334,6 +372,80 @@ export class FirestoreAdapter implements StorageAdapter {
           ledgerEntry,
         );
       }
+
+      return { updatedDoc, updatedItems, stockMoves, ledgerEntry };
+    });
+  }
+
+  async cashSaleDocument(
+    docData: BusinessDocument,
+    input: CashSaleInput,
+  ): Promise<CashSalePlan> {
+    const safeId = assertSafeDocId(docData.doc_id, 'เลขที่เอกสาร');
+    const cleanDraft = stripUndefined({
+      ...docData,
+      doc_id: safeId,
+      status: 'Draft' as const,
+    });
+
+    return runTransaction(this.db, async (transaction) => {
+      const docRef = this.userDoc('documents', safeId, 'เลขที่เอกสาร');
+      const distinctItemIds = Array.from(
+        new Set(cleanDraft.items.map((l) => l.item_id)),
+      );
+      const [docSnap, ...itemSnaps] = await Promise.all([
+        transaction.get(docRef),
+        ...distinctItemIds.map((id) =>
+          transaction.get(this.userDoc('items', id, 'รหัสสินค้า/บริการ')),
+        ),
+      ]);
+      if (
+        docSnap.exists() &&
+        (docSnap.data() as BusinessDocument).status !== 'Draft'
+      ) {
+        const currentStatus = (docSnap.data() as BusinessDocument).status;
+        throw new Error(
+          `เอกสาร ${safeId} อยู่ในสถานะ ${currentStatus} ไม่สามารถบันทึกขายสดซ้ำได้`,
+        );
+      }
+
+      const liveItems: Item[] = itemSnaps
+        .filter((s) => s.exists())
+        .map((s) => s.data() as Item);
+
+      const plan = planCashSale(cleanDraft, liveItems, [], [], input);
+      const nonce = randomNonce();
+
+      const updatedDoc = stripUndefined(plan.updatedDoc);
+      const updatedItems = plan.updatedItems.map((it) => stripUndefined(it));
+      const stockMoves = plan.stockMoves.map((move, idx) =>
+        stripUndefined({
+          ...move,
+          move_id: `STK-${safeId}-${nonce}-${idx + 1}`,
+        }),
+      );
+      const ledgerEntry = stripUndefined({
+        ...plan.ledgerEntry,
+        entry_id: `LED-${safeId}-${nonce}`,
+      });
+
+      transaction.set(docRef, updatedDoc);
+      for (const updatedItem of updatedItems) {
+        transaction.set(
+          this.userDoc('items', updatedItem.item_id, 'รหัสสินค้า/บริการ'),
+          updatedItem,
+        );
+      }
+      for (const move of stockMoves) {
+        transaction.set(
+          this.userDoc('stock_ledger', move.move_id, 'Move ID'),
+          move,
+        );
+      }
+      transaction.set(
+        this.userDoc('ledger', ledgerEntry.entry_id, 'รหัสรายการบัญชี'),
+        ledgerEntry,
+      );
 
       return { updatedDoc, updatedItems, stockMoves, ledgerEntry };
     });
@@ -688,6 +800,11 @@ export class FirestoreAdapter implements StorageAdapter {
 
   async replaceWithSeed(seed: SoloNexDataset): Promise<SoloNexDataset> {
     const cleanSeed = stripUndefined(seed);
+    // Write settings first so firestore.rules sees isTrainingMode == true before deleting seeded non-Draft docs
+    await setDoc(
+      this.userDoc('settings', 'profile', 'setting'),
+      this.cleanSettings(cleanSeed.settings),
+    );
     const subcols = [
       'customers',
       'items',
@@ -706,10 +823,6 @@ export class FirestoreAdapter implements StorageAdapter {
       }
     }
 
-    await setDoc(
-      this.userDoc('settings', 'profile', 'setting'),
-      this.cleanSettings(cleanSeed.settings),
-    );
     await this.batchWriteRecords(
       'customers',
       cleanSeed.customers,

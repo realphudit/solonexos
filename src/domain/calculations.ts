@@ -5,6 +5,8 @@ import type {
   DashboardMetrics,
   LedgerEntry,
   PeriodFilter,
+  TopCustomerMetric,
+  TopItemMetric,
 } from '../types/solonexos';
 
 export const VAT_THRESHOLD_THB = 1_800_000;
@@ -156,33 +158,51 @@ export function getTodayYmd(): string {
   }).format(new Date());
 }
 
+export function getQuarterFromYmd(ymd: string): string {
+  if (!ymd || ymd.length < 7) return '';
+  const year = ymd.slice(0, 4);
+  const month = Number.parseInt(ymd.slice(5, 7), 10);
+  if (!Number.isFinite(month) || month < 1 || month > 12) return '';
+  const q = Math.ceil(month / 3);
+  return `${year}-Q${q}`;
+}
+
 export function matchesPeriod(ymd: string, period: PeriodFilter): boolean {
   if (period.type === 'all' || !period.value) return true;
+  if (period.type === 'quarter') {
+    return getQuarterFromYmd(ymd) === period.value;
+  }
   return ymd.startsWith(period.value);
 }
 
 export function getAvailablePeriods(
   documents: BusinessDocument[],
   ledger: LedgerEntry[],
-): { years: string[]; months: string[] } {
+): { years: string[]; quarters: string[]; months: string[] } {
   const yearSet = new Set<string>();
+  const quarterSet = new Set<string>();
   const monthSet = new Set<string>();
 
   for (const d of documents) {
     if (d.date && d.date.length >= 7) {
       yearSet.add(d.date.slice(0, 4));
       monthSet.add(d.date.slice(0, 7));
+      const q = getQuarterFromYmd(d.date);
+      if (q) quarterSet.add(q);
     }
   }
   for (const l of ledger) {
     if (l.date && l.date.length >= 7) {
       yearSet.add(l.date.slice(0, 4));
       monthSet.add(l.date.slice(0, 7));
+      const q = getQuarterFromYmd(l.date);
+      if (q) quarterSet.add(q);
     }
   }
 
   return {
     years: Array.from(yearSet).sort((a, b) => b.localeCompare(a)),
+    quarters: Array.from(quarterSet).sort((a, b) => b.localeCompare(a)),
     months: Array.from(monthSet).sort((a, b) => b.localeCompare(a)),
   };
 }
@@ -509,6 +529,62 @@ export function calculateDashboardMetrics(
     .map(([label, amount]) => ({ label, amount }))
     .sort((a, b) => b.amount - a.amount);
 
+  const itemAggMap = new Map<string, TopItemMetric>();
+  for (const doc of recognizedInvoices) {
+    const scale =
+      doc.subtotal_before_discount && doc.subtotal_before_discount > 0
+        ? doc.gross_amount / doc.subtotal_before_discount
+        : 1;
+    for (const line of doc.items) {
+      const prev = itemAggMap.get(line.item_id) ?? {
+        item_id: line.item_id,
+        item_name: line.item_name,
+        qty: 0,
+        revenue: 0,
+      };
+      itemAggMap.set(line.item_id, {
+        item_id: line.item_id,
+        item_name: prev.item_name || line.item_name,
+        qty: round2(prev.qty + (line.qty || 0)),
+        revenue: round2(prev.revenue + (line.line_total || 0) * scale),
+      });
+    }
+  }
+  const topItems: TopItemMetric[] = Array.from(itemAggMap.values())
+    .filter((it) => it.revenue > 0)
+    .sort((a, b) => b.revenue - a.revenue)
+    .slice(0, 5);
+
+  const custAggMap = new Map<string, TopCustomerMetric>();
+  for (const doc of recognizedInvoices) {
+    const key = doc.customer_id || doc.customer_name;
+    const prev = custAggMap.get(key) ?? {
+      customer_id: doc.customer_id,
+      customer_name: doc.customer_name || doc.customer_id,
+      docCount: 0,
+      revenue: 0,
+    };
+    custAggMap.set(key, {
+      ...prev,
+      docCount: prev.docCount + 1,
+      revenue: round2(prev.revenue + doc.gross_amount),
+    });
+  }
+  for (const cn of creditNotes) {
+    const key = cn.customer_id || cn.customer_name;
+    const prev = custAggMap.get(key);
+    if (prev) {
+      custAggMap.set(key, {
+        ...prev,
+        revenue: round2(Math.max(0, prev.revenue - cn.gross_amount)),
+      });
+    }
+  }
+  const topCustomers: TopCustomerMetric[] = Array.from(custAggMap.values())
+    .filter((c) => c.revenue > 0)
+    .sort((a, b) => b.revenue - a.revenue)
+    .slice(0, 5);
+
   return {
     businessMode: mode,
     asOfDate,
@@ -548,5 +624,7 @@ export function calculateDashboardMetrics(
     vatAlertLevel,
     revenueByChannel,
     expenseByCategory,
+    topItems,
+    topCustomers,
   };
 }
