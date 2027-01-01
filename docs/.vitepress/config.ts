@@ -84,6 +84,8 @@ export default defineConfig({
         collapsed: false,
         items: [
           { text: 'เชื่อมต่อ Firebase Spark ฟรีใน 5 นาที', link: '/FIREBASE_SETUP_5MIN' },
+          { text: 'ติดตั้งขึ้น Firebase Hosting (ภาพครบทุกขั้น)', link: '/guide/deploy-firebase' },
+          { text: 'คู่มือซ้อมสาธิตใช้งาน (สำหรับ TA)', link: '/guide/ta-walkthrough-demo' },
         ],
       },
       {
